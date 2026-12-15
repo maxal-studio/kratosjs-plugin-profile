@@ -11,6 +11,9 @@ const en = {
 	'update_profile.failed_to_update_profile': 'Failed to update profile',
 	'update_profile.user_not_found': 'User not found',
 	'update_profile.invalid_image': 'Upload the photo again before saving',
+	'update_profile.invalid_field': 'Invalid value for {field}',
+	'update_profile.email_needs_password': 'Enter your current password to change your email',
+	'update_profile.email_taken': 'Another account uses this email',
 	'change_password.password_updated_successfully': 'Password updated successfully',
 	'change_password.failed_to_change_password': 'Failed to change password',
 	'change_password.user_not_found': 'User not found',
@@ -53,6 +56,8 @@ const en = {
 	'form.update_profile.firstname.label': 'First name',
 	'form.update_profile.lastname.label': 'Last name',
 	'form.update_profile.email.label': 'Email',
+	'form.update_profile.email_password.label': 'Current password',
+	'form.update_profile.email_password.help': 'Needed to change your email',
 	'form.update_profile.phone.label': 'Phone',
 	'form.update_profile.button': 'Save',
 

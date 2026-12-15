@@ -12,6 +12,9 @@ const sq = {
 	'update_profile.failed_to_update_profile': 'Përditësimi i profilit dështoi',
 	'update_profile.user_not_found': 'Përdoruesi nuk u gjet',
 	'update_profile.invalid_image': 'Ngarkojeni sërish foton para se ta ruani',
+	'update_profile.invalid_field': 'Vlerë e pavlefshme për {field}',
+	'update_profile.email_needs_password': 'Shkruani fjalëkalimin aktual për të ndryshuar email-in',
+	'update_profile.email_taken': 'Një llogari tjetër e përdor këtë email',
 
 	'change_password.password_updated_successfully': 'Fjalëkalimi u përditësua me sukses',
 	'change_password.failed_to_change_password': 'Ndryshimi i fjalëkalimit dështoi',
@@ -55,6 +58,8 @@ const sq = {
 	'form.update_profile.firstname.label': 'Emri',
 	'form.update_profile.lastname.label': 'Mbiemri',
 	'form.update_profile.email.label': 'Email',
+	'form.update_profile.email_password.label': 'Fjalëkalimi aktual',
+	'form.update_profile.email_password.help': 'Nevojitet për të ndryshuar email-in',
 	'form.update_profile.phone.label': 'Telefoni',
 	'form.update_profile.button': 'Ruaj',
 

@@ -195,3 +195,62 @@ describe('uploadAvatar', () => {
 		expect(res.statusCode).toBe(413);
 	});
 });
+
+describe('updateProfile email', () => {
+	const other = { id: 'other-user', email: 'grace@example.com' };
+	beforeEach(() => {
+		findOne.mockImplementation(async (_entity: unknown, where: any) =>
+			'email' in where ? ([user, other].find(u => u.email === where.email) ?? null) : user,
+		);
+	});
+
+	it('needs the current password to change the email', async () => {
+		const missing = reply();
+		await updateProfile(request({ email: 'new@example.com' }), missing);
+		expect(missing.statusCode).toBe(400);
+
+		const wrong = reply();
+		await updateProfile(request({ email: 'new@example.com', currentPassword: 'nope' }), wrong);
+		expect(wrong.statusCode).toBe(400);
+		expect(user.email).toBe('ada@example.com');
+		expect(em.flush).not.toHaveBeenCalled();
+
+		const ok = reply();
+		await updateProfile(request({ email: ' New@Example.com ', currentPassword: 'old-password' }), ok);
+		expect(ok.statusCode).toBe(200);
+		// Stored the way sign-in looks it up (core lowercases the login email)
+		expect(user.email).toBe('new@example.com');
+	});
+
+	it('keeps the same address (any case) without a password', async () => {
+		const res = reply();
+		await updateProfile(request({ email: 'ADA@example.com', firstname: 'Ada' }), res);
+		expect(res.statusCode).toBe(200);
+		expect(user.email).toBe('ada@example.com');
+	});
+
+	it('refuses an invalid address and one another user has', async () => {
+		const invalid = reply();
+		await updateProfile(request({ email: 'not-an-email', currentPassword: 'old-password' }), invalid);
+		expect(invalid.statusCode).toBe(400);
+
+		const taken = reply();
+		await updateProfile(request({ email: 'Grace@example.com', currentPassword: 'old-password' }), taken);
+		expect(taken.statusCode).toBe(409);
+		expect(user.email).toBe('ada@example.com');
+	});
+
+	it('answers 409 when the database refuses a duplicate', async () => {
+		em.flush.mockRejectedValueOnce(Object.assign(new Error('Duplicate entry'), { name: 'UniqueConstraintViolationException' }));
+		const res = reply();
+		await updateProfile(request({ email: 'race@example.com', currentPassword: 'old-password' }), res);
+		expect(res.statusCode).toBe(409);
+	});
+
+	it('refuses non-text values for text fields', async () => {
+		const res = reply();
+		await updateProfile(request({ firstname: { $ne: null } }), res);
+		expect(res.statusCode).toBe(400);
+		expect(user.firstname).toBe('Ada');
+	});
+});

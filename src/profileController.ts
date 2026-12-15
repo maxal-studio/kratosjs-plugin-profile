@@ -23,8 +23,14 @@ export const PROFILE_FIELDS = [
   "profileMediaImage",
 ] as const;
 
-/** The fields a user may change on their own profile. */
-const EDITABLE_FIELDS = ["firstname", "lastname", "email", "phone"] as const;
+/** The text fields a user may change on their own profile (the email is handled apart). */
+const EDITABLE_FIELDS = ["firstname", "lastname", "phone"] as const;
+
+/** Longest value accepted for a profile text field. */
+const MAX_FIELD_LENGTH = 255;
+
+/** A plain address check (the client runs the same one); 254 is the SMTP limit. */
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** Largest avatar accepted by POST /profile/avatar (decoded bytes). */
 export const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
@@ -53,14 +59,14 @@ const AVATAR_TYPES: Record<string, { ext: string; matches: (b: Buffer) => boolea
 };
 
 /** The signed-in user's entity row, looked up by the entity's own primary key type. */
-async function findCurrentUser(req: KratosRequest): Promise<{ em: any; user: any }> {
+async function findCurrentUser(req: KratosRequest): Promise<{ em: any; user: any; entity: any }> {
   const { userEntity } = getProfileConfig();
   const em = req.panel!.getEm();
   // MikroORM 7 no longer accepts string entity names; resolve the configured
   // name to its entity reference via the metadata store (keyed by name).
   const entity = em.getMetadata().get(userEntity as any).class;
   const user = await em.findOne(entity, primaryKeyWhere(em, entity, req.authUser!.id) as any);
-  return { em, user };
+  return { em, user, entity };
 }
 
 /** The profile as the client sees it: allow-listed fields, avatar URL resolved. */
@@ -144,7 +150,7 @@ export async function updateProfile(req: KratosRequest, res: KratosReply): Promi
   }
 
   const body = (req.body ?? {}) as Record<string, any>;
-  const { em, user } = await findCurrentUser(req);
+  const { em, user, entity } = await findCurrentUser(req);
   if (!user) {
     res.status(404).json({ error: t("profile:update_profile.user_not_found") });
     return;
@@ -152,7 +158,42 @@ export async function updateProfile(req: KratosRequest, res: KratosReply): Promi
 
   const updateData: Record<string, unknown> = {};
   for (const field of EDITABLE_FIELDS) {
-    if (body[field] !== undefined) updateData[field] = body[field];
+    const value = body[field];
+    if (value === undefined) continue;
+    // Text or null only: an object here would reach the ORM as a value or an operator
+    if ((value !== null && typeof value !== "string") || (typeof value === "string" && value.length > MAX_FIELD_LENGTH)) {
+      res.status(400).json({ error: t("profile:update_profile.invalid_field", { field }) });
+      return;
+    }
+    updateData[field] = value;
+  }
+
+  // The email is the sign-in name: stored lowercased (core looks it up lowercased), and
+  // changing it needs the current password, like changing the password does
+  if (body.email !== undefined) {
+    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    if (!EMAIL_PATTERN.test(email) || email.length > 254) {
+      res.status(400).json({ error: t("profile:validation.email_invalid") });
+      return;
+    }
+    const currentEmail = typeof user.email === "string" ? user.email.trim().toLowerCase() : "";
+    if (email !== currentEmail) {
+      const currentPassword = body.currentPassword;
+      if (typeof currentPassword !== "string" || !currentPassword) {
+        res.status(400).json({ error: t("profile:update_profile.email_needs_password") });
+        return;
+      }
+      if (!(await verifyPassword(currentPassword, user.password))) {
+        res.status(400).json({ error: t("profile:change_password.current_password_invalid") });
+        return;
+      }
+      const owner = await em.findOne(entity, { email } as any);
+      if (owner && String(owner.id) !== String(user.id)) {
+        res.status(409).json({ error: t("profile:update_profile.email_taken") });
+        return;
+      }
+    }
+    if (email !== user.email) updateData.email = email;
   }
 
   // The avatar: null removes it; the current one is kept as is; a new one must come
@@ -179,7 +220,16 @@ export async function updateProfile(req: KratosRequest, res: KratosReply): Promi
   }
 
   em.assign(user, updateData);
-  await em.flush();
+  try {
+    await em.flush();
+  } catch (error) {
+    // Another account took the address between the check and the save
+    if ((error as Error)?.name === "UniqueConstraintViolationException") {
+      res.status(409).json({ error: t("profile:update_profile.email_taken") });
+      return;
+    }
+    throw error;
+  }
 
   res.json({
     success: true,

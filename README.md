@@ -52,6 +52,12 @@ The user entity needs `firstname`, `email` and `password`; `lastname`, `phone` a
 `lastname`, `email`, `phone` and `profileMediaImage`; nothing else on the user (the password
 hash, a role) is sent to the browser or can be changed from the page.
 
+Changing the email (the sign-in name) needs the current password, like changing the password:
+the bundled page shows a password field when the email changes (`currentPassword` in the
+`POST /profile/update` body). Emails are stored trimmed and lowercased (core's sign-in looks
+them up lowercased), must look like an address, and must not belong to another user (`409`).
+The other text fields accept a string or `null`, up to 255 characters.
+
 ## Routes
 
 All under the panel's API base path, signed-in users only:
@@ -59,7 +65,7 @@ All under the panel's API base path, signed-in users only:
 | Route                          | Does                                                                     |
 | ------------------------------ | ------------------------------------------------------------------------ |
 | `GET /profile`                 | The signed-in user's profile                                             |
-| `POST /profile/update`         | Saves the editable fields and the avatar                                 |
+| `POST /profile/update`         | Saves the editable fields and the avatar (`currentPassword` for a new email) |
 | `POST /profile/change-password`| Needs `currentPassword`, `newPassword`, `confirmPassword` (8–72 bytes)   |
 | `POST /profile/avatar`         | Stores a new avatar (`{ file: base64, contentType }`), answers a receipt |
 

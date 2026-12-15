@@ -45,6 +45,9 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 	const [savedProfileSnapshot, setSavedProfileSnapshot] = useState('');
 	const [passwordForm, setPasswordForm] = useState<PasswordFormState>(emptyPasswordState);
 	const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+	// Changing the email (the sign-in name) needs the current password
+	const [savedEmail, setSavedEmail] = useState('');
+	const [emailPassword, setEmailPassword] = useState('');
 
 	const isProfileDirty = profileForm ? JSON.stringify(profileForm) !== savedProfileSnapshot : false;
 
@@ -62,6 +65,8 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 			const form = profileToFormState(data);
 			setProfileForm(form);
 			setSavedProfileSnapshot(JSON.stringify(form));
+			setSavedEmail(form.email);
+			setEmailPassword('');
 		} catch (err: any) {
 			setError(err.message || 'Failed to load profile');
 		} finally {
@@ -82,13 +87,20 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 		});
 	};
 
+	const emailChanged = profileForm
+		? profileForm.email.trim().toLowerCase() !== savedEmail.trim().toLowerCase()
+		: false;
+
 	const validateProfile = (): boolean => {
 		if (!profileForm) return false;
 		const errors: Record<string, string> = {};
 		if (!profileForm.firstname.trim()) errors.firstname = t('profile:profile:validation.firstname_required');
 		if (!profileForm.email.trim()) errors.email = t('profile:profile:validation.email_required');
-		else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profileForm.email)) {
+		else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profileForm.email.trim())) {
 			errors.email = t('profile:profile:validation.email_invalid');
+		}
+		if (emailChanged && !emailPassword) {
+			errors.emailPassword = t('profile:update_profile.email_needs_password');
 		}
 		setFieldErrors(errors);
 		return Object.keys(errors).length === 0;
@@ -105,6 +117,7 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 				email: profileForm.email.trim(),
 				phone: profileForm.phone.trim() || undefined,
 			};
+			if (emailChanged) body.currentPassword = emailPassword;
 
 			if (profileForm.pendingImage) {
 				// A new photo: the server accepts it with the upload's receipt
@@ -304,6 +317,35 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 								/>
 								{fieldErrors.email && <p className="mt-1 text-xs text-danger">{fieldErrors.email}</p>}
 							</div>
+							{emailChanged && (
+								<div>
+									<Label htmlFor="profile-email-password" required>
+										{t('profile:form.update_profile.email_password.label')}
+									</Label>
+									<Input
+										id="profile-email-password"
+										type="password"
+										value={emailPassword}
+										onChange={e => {
+											setEmailPassword(e.target.value);
+											setFieldErrors(prev => {
+												const next = { ...prev };
+												delete next.emailPassword;
+												return next;
+											});
+										}}
+										invalid={Boolean(fieldErrors.emailPassword)}
+										className="mt-1.5"
+										autoComplete="current-password"
+									/>
+									<p className="mt-1 text-xs text-fg-secondary">
+										{t('profile:form.update_profile.email_password.help')}
+									</p>
+									{fieldErrors.emailPassword && (
+										<p className="mt-1 text-xs text-danger">{fieldErrors.emailPassword}</p>
+									)}
+								</div>
+							)}
 							<div>
 								<Label htmlFor="profile-phone">{t('profile:form.update_profile.phone.label')}</Label>
 								<Input
