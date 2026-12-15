@@ -32,6 +32,38 @@ const MAX_FIELD_LENGTH = 255;
 /** A plain address check (the client runs the same one); 254 is the SMTP limit. */
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** Wrong current passwords accepted per user before 429, and the window they count in. */
+export const PASSWORD_ATTEMPTS = 5;
+const PASSWORD_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * Check the user's current password, counting wrong answers per user in the panel's
+ * rate-limit store: a stolen session can't guess it. Answers 400 or 429 itself and
+ * returns false when the request must stop.
+ */
+async function checkCurrentPassword(
+  req: KratosRequest,
+  res: KratosReply,
+  user: any,
+  password: string,
+): Promise<boolean> {
+  const store = req.panel?.getRateLimitStore?.();
+  const key = `profile:password:${user.id}`;
+  const entry = store ? await store.get(key) : null;
+  if (entry && entry.count >= PASSWORD_ATTEMPTS) {
+    res.header("Retry-After", String(Math.max(1, Math.ceil((entry.resetAt - Date.now()) / 1000))));
+    res.status(429).json({ error: t("profile:change_password.too_many_attempts"), code: "too_many_attempts" });
+    return false;
+  }
+  if (!(await verifyPassword(password, user.password))) {
+    await store?.increment(key, PASSWORD_WINDOW_MS);
+    res.status(400).json({ error: t("profile:change_password.current_password_invalid") });
+    return false;
+  }
+  await store?.reset(key);
+  return true;
+}
+
 /** Largest avatar accepted by POST /profile/avatar (decoded bytes). */
 export const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
 
@@ -183,10 +215,7 @@ export async function updateProfile(req: KratosRequest, res: KratosReply): Promi
         res.status(400).json({ error: t("profile:update_profile.email_needs_password") });
         return;
       }
-      if (!(await verifyPassword(currentPassword, user.password))) {
-        res.status(400).json({ error: t("profile:change_password.current_password_invalid") });
-        return;
-      }
+      if (!(await checkCurrentPassword(req, res, user, currentPassword))) return;
       const owner = await em.findOne(entity, { email } as any);
       if (owner && String(owner.id) !== String(user.id)) {
         res.status(409).json({ error: t("profile:update_profile.email_taken") });
@@ -277,13 +306,17 @@ export async function changePassword(req: KratosRequest, res: KratosReply): Prom
   }
 
   // A signed-in session alone (a borrowed laptop, a stolen token) cannot change the password
-  if (!(await verifyPassword(currentPassword, user.password))) {
-    res.status(400).json({ error: t("profile:change_password.current_password_invalid") });
-    return;
-  }
+  if (!(await checkCurrentPassword(req, res, user, currentPassword))) return;
 
   user.password = await hashPassword(newPassword);
   await em.flush();
+
+  // End the other sessions (a stolen refresh token stops working) and keep this one
+  const auth = req.panel?.getAuthManager?.();
+  if (auth?.hasSessionVersions()) {
+    await auth.revokeSessions(String(user.id));
+    await auth.renewSession(res, req.authUser!);
+  }
 
   res.json({
     success: true,

@@ -22,6 +22,7 @@ const en = {
 	'change_password.password_too_long': 'Password is too long',
 	'change_password.all_fields_required': 'All fields required',
 	'change_password.current_password_invalid': 'Your current password is not correct',
+	'change_password.too_many_attempts': 'Too many wrong passwords. Try again later',
 	// Client
 	'validation.firstname_required': 'First name is required',
 	'validation.lastname_required': 'Last name is required',

@@ -58,6 +58,16 @@ the bundled page shows a password field when the email changes (`currentPassword
 them up lowercased), must look like an address, and must not belong to another user (`409`).
 The other text fields accept a string or `null`, up to 255 characters.
 
+## Password checks and sessions
+
+Wrong current passwords (on a password or email change) are counted per user: after 5 in
+15 minutes the routes answer `429` with `Retry-After`. Counts live in the panel's rate-limit
+store (`panel.http({ rateLimitStore })`), shared with core's sign-in limits.
+
+When the panel keeps session versions (`auth({ userFields: { sessionVersion: 'tokenVersion' } })`),
+a password change ends every other session of the user and keeps the current browser signed
+in with fresh tokens.
+
 ## Routes
 
 All under the panel's API base path, signed-in users only:

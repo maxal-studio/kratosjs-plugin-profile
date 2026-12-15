@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MediaSigner, hashPassword, issueUploadReceipt, verifyPassword } from '@maxal_studio/kratosjs';
+import { MediaSigner, MemoryRateLimitStore, hashPassword, issueUploadReceipt, verifyPassword } from '@maxal_studio/kratosjs';
 import { changePassword, updateProfile, uploadAvatar, viewProfile } from './profileController';
 import { setProfileConfig } from './config';
 
@@ -8,6 +8,8 @@ const signer = new MediaSigner('profile-test-secret-0123456789');
 
 class User {}
 let user: Record<string, any>;
+let store: MemoryRateLimitStore;
+let auth: { hasSessionVersions: () => boolean; revokeSessions: any; renewSession: any };
 const findOne = vi.fn();
 
 const em = {
@@ -24,7 +26,12 @@ function request(body: Record<string, unknown> = {}, extra: Record<string, unkno
 	return {
 		authUser: { id: USER_ID },
 		body,
-		panel: { getEm: () => em, getMediaSigner: () => signer },
+		panel: {
+			getEm: () => em,
+			getMediaSigner: () => signer,
+			getRateLimitStore: () => store,
+			getAuthManager: () => auth,
+		},
 		resolveMediaUrl: async (m: any) => `/uploads/${m.key}`,
 		formatMediaKey: async (key: string, bucket?: string) => ({ key, bucket: bucket ?? 'local' }),
 		uploadMedia: vi.fn(async (_file: Buffer, options: any) => ({
@@ -38,7 +45,11 @@ function request(body: Record<string, unknown> = {}, extra: Record<string, unkno
 }
 
 function reply() {
-	const r: any = { statusCode: 200, body: undefined };
+	const r: any = { statusCode: 200, body: undefined, headers: {} };
+	r.header = (name: string, value: string) => {
+		r.headers[name] = value;
+		return r;
+	};
 	r.status = (code: number) => {
 		r.statusCode = code;
 		return r;
@@ -61,6 +72,8 @@ beforeEach(async () => {
 		profileMediaImage: { key: 'avatars/current.png', bucket: 'local' },
 	};
 	findOne.mockReset().mockImplementation(async () => user);
+	store = new MemoryRateLimitStore();
+	auth = { hasSessionVersions: () => true, revokeSessions: vi.fn(), renewSession: vi.fn() };
 	em.flush.mockReset();
 });
 
@@ -145,6 +158,32 @@ describe('changePassword', () => {
 		await changePassword(request({ ...body, currentPassword: 'old-password' }), res);
 		expect(res.statusCode).toBe(200);
 		expect(await verifyPassword('new-password-1', user.password)).toBe(true);
+	});
+
+	it('ends the other sessions and keeps this one after a change', async () => {
+		const res = reply();
+		await changePassword(request({ ...body, currentPassword: 'old-password' }), res);
+		expect(auth.revokeSessions).toHaveBeenCalledWith(USER_ID);
+		expect(auth.renewSession).toHaveBeenCalledWith(res, { id: USER_ID });
+	});
+
+	it('limits wrong current passwords per user (429), even if the right one comes next', async () => {
+		for (let i = 0; i < 5; i++) {
+			const wrong = reply();
+			await changePassword(request({ ...body, currentPassword: `guess-${i}` }), wrong);
+			expect(wrong.statusCode).toBe(400);
+		}
+		const limited = reply();
+		await changePassword(request({ ...body, currentPassword: 'old-password' }), limited);
+		expect(limited.statusCode).toBe(429);
+		expect(limited.body.code).toBe('too_many_attempts');
+		expect(Number(limited.headers['Retry-After'])).toBeGreaterThan(0);
+		expect(await verifyPassword('old-password', user.password)).toBe(true);
+
+		// The email change shares the limit
+		const email = reply();
+		await updateProfile(request({ email: 'x@example.com', currentPassword: 'old-password' }), email);
+		expect(email.statusCode).toBe(429);
 	});
 
 	it('refuses passwords longer than bcrypt reads', async () => {

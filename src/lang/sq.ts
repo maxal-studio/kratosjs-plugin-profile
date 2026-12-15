@@ -23,6 +23,7 @@ const sq = {
 	'change_password.password_too_short': 'Fjalëkalimi është shumë i shkurtër',
 	'change_password.password_too_long': 'Fjalëkalimi është shumë i gjatë',
 	'change_password.current_password_invalid': 'Fjalëkalimi aktual nuk është i saktë',
+	'change_password.too_many_attempts': 'Shumë fjalëkalime të gabuara. Provoni përsëri më vonë',
 	'change_password.all_fields_required': 'Të gjitha fushat janë të detyrueshme',
 	// Client
 	'validation.image_too_large': 'Imazhi është më i madh se 5 MB',

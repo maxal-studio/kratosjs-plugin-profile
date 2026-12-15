@@ -14,6 +14,8 @@ For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x
 
 ### Security
 
+- Wrong current passwords are limited to 5 per user in 15 minutes (`429`), so a stolen session can't guess the password.
+- With session versions configured in core, a password change ends the user's other sessions.
 - The profile routes answer only `id`, `firstname`, `lastname`, `email`, `phone` and `profileMediaImage` (plus `name` when present). Before, they returned the whole user row, password hash included.
 - `POST /profile/update` writes only those fields, as strings (or `null`) up to 255 characters: an object can no longer reach the ORM.
 - Changing the email needs the current password, as changing the password does: a signed-in session alone (a borrowed laptop, a stolen token) can't take over the sign-in name. An address another user has answers `409` (also when the database refuses a duplicate, instead of a `500`).
