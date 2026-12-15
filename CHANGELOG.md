@@ -10,22 +10,26 @@ For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x
 - Changing the password now needs the current password: clients calling `POST /profile/change-password` must send `currentPassword`.
 - Avatars upload to the plugin's own `POST /profile/avatar` route. If your app restricts uploads with `registerMediaUploadAccessCheckHook`, allow `resourceSlug: 'profile'` with `fieldName: 'profileMediaImage'`.
 - Changing the email through `POST /profile/update` needs `currentPassword` (the bundled page asks for it). Clients that change emails must send it.
-- `POST /profile/update` only accepts a new avatar with the receipt from `POST /profile/avatar` (the bundled page does this). A bare storage key is refused with `400`, unless it is the avatar the user already has.
+- `POST /profile/update` only accepts a new avatar with the receipt from `POST /profile/avatar` (the bundled page does this). A bare storage key, or a file uploaded through the global `POST /media/upload` with its receipt, is refused with `400`, unless it is the avatar the user already has.
+- `POST /profile/update` with `email: ""` or `email: null` now answers `400` (`email_invalid`), and a non-string `firstname`, `lastname` or `phone` (a number such as `phone: 5551234`, an object) answers `400` (`invalid_field`). Before, these were saved. Send text (or `null` for the fields other than the email).
+- `profileMediaImage` in profile answers is now only `{ key, bucket, url }`. Before, it carried every property stored on the media value. Read other properties from the user entity on the server.
 
 ### Security
 
-- Wrong current passwords are limited to 5 per user in 15 minutes (`429`), so a stolen session can't guess the password.
+- Wrong current passwords are limited to 5 per user in 15 minutes (`429`), so a stolen session can't guess the password. Each attempt is counted before the password is checked, so parallel requests can't have more than 5 guesses checked.
 - With session versions configured in core, a password change ends the user's other sessions.
 - The profile routes answer only `id`, `firstname`, `lastname`, `email`, `phone` and `profileMediaImage` (plus `name` when present). Before, they returned the whole user row, password hash included.
 - `POST /profile/update` writes only those fields, as strings (or `null`) up to 255 characters: an object can no longer reach the ORM.
 - Changing the email needs the current password, as changing the password does: a signed-in session alone (a borrowed laptop, a stolen token) can't take over the sign-in name. An address another user has answers `409` (also when the database refuses a duplicate, instead of a `500`).
 - The current password is checked before a new one is set. New passwords must be 8 to 72 bytes (bcrypt ignores what follows byte 72).
-- An avatar must be an upload by the same user through `POST /profile/avatar`. Before, any storage key could be set, pointing a profile at another user's private file.
+- An avatar must be an upload by the same user through `POST /profile/avatar`: the route answers its own signed receipt, and `POST /profile/update` accepts no other (core's upload receipt from the global `POST /media/upload`, which skips the avatar checks, is refused). Before, any storage key could be set, pointing a profile at another user's private file.
 - Avatar uploads accept PNG, JPEG, WebP and GIF up to 5 MB, checked by content (SVG is refused), and get a server-chosen name.
 
 ### Fixed
 
 - Emails are stored trimmed and lowercased and must look like an address. Before, `Ada@Example.com` was stored as typed, and sign-in (which looks emails up lowercased) no longer found the user.
+- An email another user has is found in any letter case (case-sensitive PostgreSQL, SQLite and MongoDB included), so a row saved with its case before 4.0 still answers `409`.
+- `POST /profile/avatar` with a `contentType` such as `constructor` or `toString` answers `400` instead of a `500`.
 - UUID and other string user ids work: the user is looked up with the entity's own key type (`primaryKeyWhere` from KratosJs) instead of `Number(id)`.
 - Avatars go through `req.uploadMedia()`, so the panel's media hooks (for example the logging plugin) and upload access check run.
 
@@ -35,6 +39,7 @@ For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x
   requestId }` (`all_fields_required`, `current_password_invalid`, `user_not_found`,
   `email_taken`, `image_too_large`, `too_many_attempts`, …), through
   `panel.http({ formatError })`. `error` stays as a copy of `message` for older clients.
+- The `receipt` in the `POST /profile/avatar` answer is the plugin's own avatar receipt, not core's upload receipt: the media delete routes don't accept it.
 - Passwords are hashed with KratosJs's `hashPassword`/`verifyPassword` (bcryptjs). The native `bcrypt` dependency is gone; existing hashes keep working.
 
 ### Added

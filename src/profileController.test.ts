@@ -11,6 +11,8 @@ let user: Record<string, any>;
 let store: MemoryRateLimitStore;
 let auth: { hasSessionVersions: () => boolean; revokeSessions: any; renewSession: any };
 const findOne = vi.fn();
+/** The rows the email lookups search (the signed-in user by default). */
+let emailRows: () => Record<string, any>[] = () => [user];
 
 const em = {
 	getMetadata: () => ({
@@ -18,6 +20,16 @@ const em = {
 		find: () => ({ primaryKeys: ['id'], properties: { id: { runtimeType: 'string' } } }),
 	}),
 	findOne,
+	// SQL lookups the plain criteria API can't express (case-insensitive email)
+	createQueryBuilder: () => {
+		let params: any[] = [];
+		const qb: any = {
+			where: (_cond: string, p: any[]) => ((params = p), qb),
+			limit: () => qb,
+			getResult: async () => emailRows().filter(u => String(u.email).toLowerCase() === params[1]),
+		};
+		return qb;
+	},
 	assign: (target: any, data: any) => Object.assign(target, data),
 	flush: vi.fn(),
 };
@@ -72,6 +84,7 @@ beforeEach(async () => {
 		profileMediaImage: { key: 'avatars/current.png', bucket: 'local' },
 	};
 	findOne.mockReset().mockImplementation(async () => user);
+	emailRows = () => [user];
 	store = new MemoryRateLimitStore();
 	auth = { hasSessionVersions: () => true, revokeSessions: vi.fn(), renewSession: vi.fn() };
 	em.flush.mockReset();
@@ -111,16 +124,37 @@ describe('updateProfile avatar', () => {
 		expect(res.statusCode).toBe(400);
 	});
 
-	it('accepts a new avatar with its receipt, keeps the current one, and removes on null', async () => {
-		const receipt = issueUploadReceipt(signer, { userId: USER_ID, bucket: 'local', key: 'avatars/new.png' });
+	it('refuses a receipt from the global media upload route (it skips the avatar checks)', async () => {
+		const receipt = issueUploadReceipt(signer, { userId: USER_ID, bucket: 'local', key: 'avatars/abc-avatar.png' });
 		const res = reply();
-		await updateProfile(request({ profileMediaImage: { key: 'avatars/new.png', bucket: 'local', receipt } }), res);
+		await updateProfile(
+			request({ profileMediaImage: { key: 'avatars/abc-avatar.png', bucket: 'local', receipt } }),
+			res,
+		);
+		expect(res.statusCode).toBe(400);
+		expect(user.profileMediaImage.key).toBe('avatars/current.png');
+	});
+
+	it('accepts a new avatar with its receipt, keeps the current one, and removes on null', async () => {
+		const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]).toString('base64');
+		const uploaded = reply();
+		await uploadAvatar(request({ file: png, contentType: 'image/png' }), uploaded);
+		const { key, bucket, receipt } = uploaded.body.data;
+		expect(key).toBe('avatars/abc-avatar.png');
+
+		const res = reply();
+		await updateProfile(request({ profileMediaImage: { key, bucket, receipt } }), res);
 		expect(res.statusCode).toBe(200);
-		expect(user.profileMediaImage).toEqual({ key: 'avatars/new.png', bucket: 'local' });
+		expect(user.profileMediaImage).toEqual({ key: 'avatars/abc-avatar.png', bucket: 'local' });
 		expect(res.body.data.password).toBeUndefined();
 
+		// The receipt is bound to the key and the user
+		const otherKey = reply();
+		await updateProfile(request({ profileMediaImage: { key: 'avatars/other.png', bucket, receipt } }), otherKey);
+		expect(otherKey.statusCode).toBe(400);
+
 		const same = reply();
-		await updateProfile(request({ firstname: 'Grace', profileMediaImage: 'avatars/new.png' }), same);
+		await updateProfile(request({ firstname: 'Grace', profileMediaImage: 'avatars/abc-avatar.png' }), same);
 		expect(same.statusCode).toBe(200);
 		expect(user.firstname).toBe('Grace');
 
@@ -186,6 +220,30 @@ describe('changePassword', () => {
 		expect(email.statusCode).toBe(429);
 	});
 
+	it('checks at most 5 guesses when they arrive in parallel, then refuses the right one', async () => {
+		const guesses = Array.from({ length: 20 }, (_, i) => `guess-${i}`);
+		const answers = await Promise.all(
+			[...guesses, 'old-password'].map(async currentPassword => {
+				const res = reply();
+				await changePassword(request({ ...body, currentPassword }), res);
+				return res;
+			}),
+		);
+		expect(answers.filter(r => r.statusCode === 400)).toHaveLength(5);
+		expect(answers.filter(r => r.statusCode === 429)).toHaveLength(16);
+		expect(answers.at(-1)!.statusCode).toBe(429);
+		expect(await verifyPassword('old-password', user.password)).toBe(true);
+		expect(em.flush).not.toHaveBeenCalled();
+	});
+
+	it('clears the count after the right password', async () => {
+		for (let i = 0; i < 4; i++) await changePassword(request({ ...body, currentPassword: `guess-${i}` }), reply());
+		const ok = reply();
+		await changePassword(request({ ...body, currentPassword: 'old-password' }), ok);
+		expect(ok.statusCode).toBe(200);
+		expect(await store.get(`profile:password:${USER_ID}`)).toBeNull();
+	});
+
 	it('refuses passwords longer than bcrypt reads', async () => {
 		const long = 'x'.repeat(73);
 		const res = reply();
@@ -209,7 +267,19 @@ describe('uploadAvatar', () => {
 			expect.any(Buffer),
 			expect.objectContaining({ path: 'avatars', filename: 'avatar.png', contentType: 'image/png' }),
 		);
-		expect(res.body.data.receipt).toBe('r');
+		// Its own receipt, not the media route's: only it lets /profile/update take the key
+		expect(res.body.data.receipt).toEqual(expect.any(String));
+		expect(res.body.data.receipt).not.toBe('r');
+	});
+
+	it('answers 400 (not 500) for content types named like Object.prototype members', async () => {
+		for (const contentType of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+			const req = request({ file: png, contentType });
+			const res = reply();
+			await uploadAvatar(req, res);
+			expect(res.statusCode).toBe(400);
+			expect(req.uploadMedia).not.toHaveBeenCalled();
+		}
 	});
 
 	it('refuses other types and bytes that do not match the type', async () => {
@@ -238,6 +308,7 @@ describe('uploadAvatar', () => {
 describe('updateProfile email', () => {
 	const other = { id: 'other-user', email: 'grace@example.com' };
 	beforeEach(() => {
+		emailRows = () => [user, other];
 		findOne.mockImplementation(async (_entity: unknown, where: any) =>
 			'email' in where ? ([user, other].find(u => u.email === where.email) ?? null) : user,
 		);
@@ -277,6 +348,35 @@ describe('updateProfile email', () => {
 		await updateProfile(request({ email: 'Grace@example.com', currentPassword: 'old-password' }), taken);
 		expect(taken.statusCode).toBe(409);
 		expect(user.email).toBe('ada@example.com');
+	});
+
+	it('finds an address another user has in any letter case (SQL)', async () => {
+		const legacy = { id: 'legacy-user', email: 'Grace.Hopper@Example.com' };
+		emailRows = () => [user, legacy];
+		const taken = reply();
+		await updateProfile(request({ email: 'grace.hopper@example.com', currentPassword: 'old-password' }), taken);
+		expect(taken.statusCode).toBe(409);
+		expect(user.email).toBe('ada@example.com');
+	});
+
+	it('finds an address another user has in any letter case (MongoDB)', async () => {
+		setProfileConfig({ userEntity: 'User', driver: 'mongo' });
+		const legacy = { id: 'legacy-user', email: 'Grace.Hopper@Example.com' };
+		findOne.mockImplementation(async (_entity: unknown, where: any) =>
+			'email' in where
+				? ([user, legacy].find(u =>
+						where.email instanceof RegExp ? where.email.test(u.email) : u.email === where.email,
+					) ?? null)
+				: user,
+		);
+		const taken = reply();
+		await updateProfile(request({ email: 'grace.hopper@example.com', currentPassword: 'old-password' }), taken);
+		expect(taken.statusCode).toBe(409);
+
+		// The address is matched whole and literally ('.' is no wildcard)
+		const free = reply();
+		await updateProfile(request({ email: 'gracexhopper@example.com', currentPassword: 'old-password' }), free);
+		expect(free.statusCode).toBe(200);
 	});
 
 	it('answers 409 when the database refuses a duplicate', async () => {

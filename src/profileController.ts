@@ -5,8 +5,8 @@ import {
   primaryKeyWhere,
   hashPassword,
   verifyPassword,
-  verifyUploadReceipt,
   HttpError,
+  MediaSigner,
   sendError,
 } from "@maxal_studio/kratosjs";
 import { getProfileConfig } from "./config";
@@ -48,8 +48,11 @@ const PASSWORD_WINDOW_MS = 15 * 60 * 1000;
 
 /**
  * Check the user's current password, counting wrong answers per user in the panel's
- * rate-limit store: a stolen session can't guess it. Answers 400 or 429 itself and
- * returns false when the request must stop.
+ * rate-limit store: a stolen session can't guess it. The attempt is counted before the
+ * password is checked (and the count cleared when it is right), so parallel requests
+ * can't all be checked before the first one is counted: at most `PASSWORD_ATTEMPTS`
+ * guesses per window are ever verified. Answers 400 or 429 itself and returns false
+ * when the request must stop.
  */
 async function checkCurrentPassword(
   req: KratosRequest,
@@ -59,14 +62,13 @@ async function checkCurrentPassword(
 ): Promise<boolean> {
   const store = req.panel?.getRateLimitStore?.();
   const key = `profile:password:${user.id}`;
-  const entry = store ? await store.get(key) : null;
-  if (entry && entry.count >= PASSWORD_ATTEMPTS) {
+  const entry = store ? await store.increment(key, PASSWORD_WINDOW_MS) : null;
+  if (entry && entry.count > PASSWORD_ATTEMPTS) {
     res.header("Retry-After", String(Math.max(1, Math.ceil((entry.resetAt - Date.now()) / 1000))));
     fail(res, 429, t("profile:change_password.too_many_attempts"), "too_many_attempts");
     return false;
   }
   if (!(await verifyPassword(password, user.password))) {
-    await store?.increment(key, PASSWORD_WINDOW_MS);
     fail(res, 400, t("profile:change_password.current_password_invalid"), "current_password_invalid");
     return false;
   }
@@ -99,6 +101,68 @@ const AVATAR_TYPES: Record<string, { ext: string; matches: (b: Buffer) => boolea
     matches: (b) => b.subarray(0, 4).toString("latin1") === "GIF8",
   },
 };
+
+/** How long an avatar receipt is accepted: long enough for a long edit session. */
+const AVATAR_RECEIPT_TTL_SECONDS = 24 * 60 * 60;
+
+/** What an avatar receipt signs. Core's upload receipts start with 'upload-receipt'. */
+function avatarReceiptPayload(userId: string, bucket: string, key: string, expires: number): string {
+  return ["profile-avatar", userId, bucket, key, String(expires)].join("\n");
+}
+
+/**
+ * A receipt for a file POST /profile/avatar stored (type and size checked) for this user.
+ * Core's upload receipt can't be used for this: the global POST /media/upload issues the
+ * same one for any file it stores.
+ */
+function issueAvatarReceipt(
+  signer: MediaSigner,
+  input: { userId: string | number; bucket: string; key: string },
+): string {
+  const expires = Math.floor(Date.now() / 1000) + AVATAR_RECEIPT_TTL_SECONDS;
+  return `${expires}.${signer.sign(avatarReceiptPayload(String(input.userId), input.bucket, input.key, expires))}`;
+}
+
+/** Check an avatar receipt for this user, bucket and key. */
+function verifyAvatarReceipt(
+  signer: MediaSigner,
+  receipt: unknown,
+  input: { userId: string | number; bucket: string; key: string },
+): boolean {
+  if (typeof receipt !== "string") return false;
+  const dot = receipt.indexOf(".");
+  if (dot <= 0) return false;
+  const expires = Number(receipt.slice(0, dot));
+  if (!Number.isInteger(expires) || expires < Math.floor(Date.now() / 1000)) return false;
+  return signer.verify(
+    avatarReceiptPayload(String(input.userId), input.bucket, input.key, expires),
+    receipt.slice(dot + 1),
+  );
+}
+
+/** Escape a string for use as a literal inside a regular expression. */
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Users whose email equals `email` (lowercased) in any letter case. Emails are stored
+ * lowercased now, but rows written before (or by other code) may keep their case, and
+ * PostgreSQL, SQLite and MongoDB compare text case-sensitively.
+ */
+async function findEmailOwners(em: any, entity: any, email: string): Promise<any[]> {
+  if (getProfileConfig().driver === "mongo") {
+    const owner = await em.findOne(entity, { email: new RegExp(`^${escapeRegex(email)}$`, "i") } as any);
+    return owner ? [owner] : [];
+  }
+  const meta = em.getMetadata().get(getProfileConfig().userEntity as any);
+  const column = meta?.properties?.email?.fieldNames?.[0] ?? "email";
+  return em
+    .createQueryBuilder(entity, "u")
+    .where("lower(??) = ?", [`u.${column}`, email])
+    .limit(2)
+    .getResult();
+}
 
 /** The signed-in user's entity row, looked up by the entity's own primary key type. */
 async function findCurrentUser(req: KratosRequest): Promise<{ em: any; user: any; entity: any }> {
@@ -154,7 +218,11 @@ export async function uploadAvatar(req: KratosRequest, res: KratosReply): Promis
   }
 
   const { file, contentType } = (req.body ?? {}) as { file?: unknown; contentType?: unknown };
-  const type = typeof contentType === "string" ? AVATAR_TYPES[contentType] : undefined;
+  // Own keys only: "constructor" or "toString" must not find Object.prototype members
+  const type =
+    typeof contentType === "string" && Object.prototype.hasOwnProperty.call(AVATAR_TYPES, contentType)
+      ? AVATAR_TYPES[contentType]
+      : undefined;
   if (typeof file !== "string" || !type) {
     fail(res, 400, t("profile:validation.image_required"), "image_required");
     return;
@@ -181,7 +249,17 @@ export async function uploadAvatar(req: KratosRequest, res: KratosReply): Promis
     isArray: false,
   });
 
-  res.json({ success: true, data: stored });
+  // The media route's receipt also comes from POST /media/upload, which skips the checks
+  // above: answer our own, which only this route issues and /profile/update accepts
+  res.json({
+    success: true,
+    data: {
+      key: stored.key,
+      bucket: stored.bucket,
+      url: stored.url,
+      receipt: issueAvatarReceipt(req.panel!.getMediaSigner(), { userId: req.authUser.id, bucket: stored.bucket, key: stored.key }),
+    },
+  });
 }
 
 export async function updateProfile(req: KratosRequest, res: KratosReply): Promise<void> {
@@ -226,8 +304,8 @@ export async function updateProfile(req: KratosRequest, res: KratosReply): Promi
         return;
       }
       if (!(await checkCurrentPassword(req, res, user, currentPassword))) return;
-      const owner = await em.findOne(entity, { email } as any);
-      if (owner && String(owner.id) !== String(user.id)) {
+      const owners = await findEmailOwners(em, entity, email);
+      if (owners.some(owner => String(owner.id) !== String(user.id))) {
         fail(res, 409, t("profile:update_profile.email_taken"), "email_taken");
         return;
       }
@@ -236,7 +314,8 @@ export async function updateProfile(req: KratosRequest, res: KratosReply): Promi
   }
 
   // The avatar: null removes it; the current one is kept as is; a new one must come
-  // from POST /profile/avatar by this user (its signed receipt), never an arbitrary key.
+  // from POST /profile/avatar by this user (its signed receipt), never an arbitrary key
+  // and never a file from the global media upload route.
   const image = body.profileMediaImage;
   if (image === null) {
     updateData.profileMediaImage = null;
@@ -249,7 +328,7 @@ export async function updateProfile(req: KratosRequest, res: KratosReply): Promi
       const valid =
         typeof key === "string" &&
         bucket !== undefined &&
-        verifyUploadReceipt(req.panel!.getMediaSigner(), image?.receipt, { userId, bucket, key });
+        verifyAvatarReceipt(req.panel!.getMediaSigner(), image?.receipt, { userId, bucket, key });
       if (!valid) {
         fail(res, 400, t("profile:update_profile.invalid_image"), "invalid_image");
         return;

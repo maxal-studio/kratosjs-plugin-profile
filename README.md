@@ -55,14 +55,18 @@ hash, a role) is sent to the browser or can be changed from the page.
 Changing the email (the sign-in name) needs the current password, like changing the password:
 the bundled page shows a password field when the email changes (`currentPassword` in the
 `POST /profile/update` body). Emails are stored trimmed and lowercased (core's sign-in looks
-them up lowercased), must look like an address, and must not belong to another user (`409`).
-The other text fields accept a string or `null`, up to 255 characters.
+them up lowercased), must look like an address, and must not belong to another user in any
+letter case (`409`; rows saved before with their case still count). The email must be a
+string: `""` or `null` answers `400` (`email_invalid`). The other text fields accept a string
+or `null`, up to 255 characters; a number or an object answers `400` (`invalid_field`).
 
 ## Password checks and sessions
 
 Wrong current passwords (on a password or email change) are counted per user: after 5 in
-15 minutes the routes answer `429` with `Retry-After`. Counts live in the panel's rate-limit
-store (`panel.http({ rateLimitStore })`), shared with core's sign-in limits.
+15 minutes the routes answer `429` with `Retry-After`. Each attempt is counted before the
+password is checked (the count is cleared when it is right), so parallel requests can't get
+more than 5 guesses checked. Counts live in the panel's rate-limit store
+(`panel.http({ rateLimitStore })`), shared with core's sign-in limits.
 
 When the panel keeps session versions (`auth({ userFields: { sessionVersion: 'tokenVersion' } })`),
 a password change ends every other session of the user and keeps the current browser signed
@@ -87,6 +91,11 @@ through `req.uploadMedia()`. The panel's media hooks run, and so does its upload
 check (`registerMediaUploadAccessCheckHook`) with `resourceSlug: 'profile'` and
 `fieldName: 'profileMediaImage'`; allow that pair if your app restricts uploads.
 
-The answer carries a signed receipt. `POST /profile/update` only accepts a new avatar with the
-receipt of an upload by the same user, so a profile can never point at another file in the
-bucket. The plugin does not use the panel's global `/media/upload` route.
+The answer is `{ key, bucket, url, receipt }`. The receipt is the plugin's own, signed for
+this user, bucket and key (24 hours). `POST /profile/update` only accepts a new avatar with
+it, so a profile can never point at another file in the bucket, and a file stored through
+the panel's global `/media/upload` route (whose receipts skip the checks above) is refused.
+The plugin does not use that route. The receipt is not core's upload receipt: the media
+delete routes don't accept it.
+
+Profiles answer `profileMediaImage` as `{ key, bucket, url }` only.
