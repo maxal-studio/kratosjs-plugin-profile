@@ -31,6 +31,10 @@ For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x
 
 ### Changed
 
+- The `/profile/*` routes answer errors in the panel's error shape: `{ message, code,
+  requestId }` (`all_fields_required`, `current_password_invalid`, `user_not_found`,
+  `email_taken`, `image_too_large`, `too_many_attempts`, …), through
+  `panel.http({ formatError })`. `error` stays as a copy of `message` for older clients.
 - Passwords are hashed with KratosJs's `hashPassword`/`verifyPassword` (bcryptjs). The native `bcrypt` dependency is gone; existing hashes keep working.
 
 ### Added

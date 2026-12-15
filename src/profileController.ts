@@ -6,8 +6,18 @@ import {
   hashPassword,
   verifyPassword,
   verifyUploadReceipt,
+  HttpError,
+  sendError,
 } from "@maxal_studio/kratosjs";
 import { getProfileConfig } from "./config";
+
+/**
+ * Answer an error in the panel's shape (`{ message, code, requestId }`, through
+ * `panel.http({ formatError })`). `error` stays as a copy of `message` for older clients.
+ */
+function fail(res: KratosReply, status: number, message: string, code: string): void {
+  sendError(res, new HttpError(status, message, { code }), undefined, { legacyErrorField: true });
+}
 
 /**
  * The user fields the profile page reads. Nothing else leaves the server: the user
@@ -52,12 +62,12 @@ async function checkCurrentPassword(
   const entry = store ? await store.get(key) : null;
   if (entry && entry.count >= PASSWORD_ATTEMPTS) {
     res.header("Retry-After", String(Math.max(1, Math.ceil((entry.resetAt - Date.now()) / 1000))));
-    res.status(429).json({ error: t("profile:change_password.too_many_attempts"), code: "too_many_attempts" });
+    fail(res, 429, t("profile:change_password.too_many_attempts"), "too_many_attempts");
     return false;
   }
   if (!(await verifyPassword(password, user.password))) {
     await store?.increment(key, PASSWORD_WINDOW_MS);
-    res.status(400).json({ error: t("profile:change_password.current_password_invalid") });
+    fail(res, 400, t("profile:change_password.current_password_invalid"), "current_password_invalid");
     return false;
   }
   await store?.reset(key);
@@ -119,13 +129,13 @@ async function toProfile(req: KratosRequest, user: any): Promise<Record<string, 
 
 export async function viewProfile(req: KratosRequest, res: KratosReply): Promise<void> {
   if (!req.authUser?.id) {
-    res.status(401).json({ error: t("profile:unauthorized") });
+    fail(res, 401, t("profile:unauthorized"), "unauthorized");
     return;
   }
 
   const { user } = await findCurrentUser(req);
   if (!user) {
-    res.status(404).json({ error: t("profile:view_profile.user_not_found") });
+    fail(res, 404, t("profile:view_profile.user_not_found"), "user_not_found");
     return;
   }
 
@@ -139,25 +149,25 @@ export async function viewProfile(req: KratosRequest, res: KratosReply): Promise
  */
 export async function uploadAvatar(req: KratosRequest, res: KratosReply): Promise<void> {
   if (!req.authUser?.id) {
-    res.status(401).json({ error: t("profile:unauthorized") });
+    fail(res, 401, t("profile:unauthorized"), "unauthorized");
     return;
   }
 
   const { file, contentType } = (req.body ?? {}) as { file?: unknown; contentType?: unknown };
   const type = typeof contentType === "string" ? AVATAR_TYPES[contentType] : undefined;
   if (typeof file !== "string" || !type) {
-    res.status(400).json({ error: t("profile:validation.image_required") });
+    fail(res, 400, t("profile:validation.image_required"), "image_required");
     return;
   }
 
   const buffer = Buffer.from(file, "base64");
   if (buffer.length > AVATAR_MAX_BYTES) {
-    res.status(413).json({ error: t("profile:validation.image_too_large") });
+    fail(res, 413, t("profile:validation.image_too_large"), "image_too_large");
     return;
   }
   // The content type comes from the browser: the bytes must agree with it
   if (buffer.length === 0 || !type.matches(buffer)) {
-    res.status(400).json({ error: t("profile:validation.image_required") });
+    fail(res, 400, t("profile:validation.image_required"), "image_required");
     return;
   }
 
@@ -177,14 +187,14 @@ export async function uploadAvatar(req: KratosRequest, res: KratosReply): Promis
 export async function updateProfile(req: KratosRequest, res: KratosReply): Promise<void> {
   const userId = req.authUser?.id;
   if (!userId) {
-    res.status(401).json({ error: t("profile:unauthorized") });
+    fail(res, 401, t("profile:unauthorized"), "unauthorized");
     return;
   }
 
   const body = (req.body ?? {}) as Record<string, any>;
   const { em, user, entity } = await findCurrentUser(req);
   if (!user) {
-    res.status(404).json({ error: t("profile:update_profile.user_not_found") });
+    fail(res, 404, t("profile:update_profile.user_not_found"), "user_not_found");
     return;
   }
 
@@ -194,7 +204,7 @@ export async function updateProfile(req: KratosRequest, res: KratosReply): Promi
     if (value === undefined) continue;
     // Text or null only: an object here would reach the ORM as a value or an operator
     if ((value !== null && typeof value !== "string") || (typeof value === "string" && value.length > MAX_FIELD_LENGTH)) {
-      res.status(400).json({ error: t("profile:update_profile.invalid_field", { field }) });
+      fail(res, 400, t("profile:update_profile.invalid_field", { field }), "invalid_field");
       return;
     }
     updateData[field] = value;
@@ -205,20 +215,20 @@ export async function updateProfile(req: KratosRequest, res: KratosReply): Promi
   if (body.email !== undefined) {
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     if (!EMAIL_PATTERN.test(email) || email.length > 254) {
-      res.status(400).json({ error: t("profile:validation.email_invalid") });
+      fail(res, 400, t("profile:validation.email_invalid"), "email_invalid");
       return;
     }
     const currentEmail = typeof user.email === "string" ? user.email.trim().toLowerCase() : "";
     if (email !== currentEmail) {
       const currentPassword = body.currentPassword;
       if (typeof currentPassword !== "string" || !currentPassword) {
-        res.status(400).json({ error: t("profile:update_profile.email_needs_password") });
+        fail(res, 400, t("profile:update_profile.email_needs_password"), "email_needs_password");
         return;
       }
       if (!(await checkCurrentPassword(req, res, user, currentPassword))) return;
       const owner = await em.findOne(entity, { email } as any);
       if (owner && String(owner.id) !== String(user.id)) {
-        res.status(409).json({ error: t("profile:update_profile.email_taken") });
+        fail(res, 409, t("profile:update_profile.email_taken"), "email_taken");
         return;
       }
     }
@@ -241,7 +251,7 @@ export async function updateProfile(req: KratosRequest, res: KratosReply): Promi
         bucket !== undefined &&
         verifyUploadReceipt(req.panel!.getMediaSigner(), image?.receipt, { userId, bucket, key });
       if (!valid) {
-        res.status(400).json({ error: t("profile:update_profile.invalid_image") });
+        fail(res, 400, t("profile:update_profile.invalid_image"), "invalid_image");
         return;
       }
       updateData.profileMediaImage = await req.formatMediaKey!(key, bucket);
@@ -254,7 +264,7 @@ export async function updateProfile(req: KratosRequest, res: KratosReply): Promi
   } catch (error) {
     // Another account took the address between the check and the save
     if ((error as Error)?.name === "UniqueConstraintViolationException") {
-      res.status(409).json({ error: t("profile:update_profile.email_taken") });
+      fail(res, 409, t("profile:update_profile.email_taken"), "email_taken");
       return;
     }
     throw error;
@@ -269,7 +279,7 @@ export async function updateProfile(req: KratosRequest, res: KratosReply): Promi
 
 export async function changePassword(req: KratosRequest, res: KratosReply): Promise<void> {
   if (!req.authUser?.id) {
-    res.status(401).json({ error: t("profile:unauthorized") });
+    fail(res, 401, t("profile:unauthorized"), "unauthorized");
     return;
   }
 
@@ -282,26 +292,26 @@ export async function changePassword(req: KratosRequest, res: KratosReply): Prom
     !newPassword ||
     !confirmPassword
   ) {
-    res.status(400).json({ error: t("profile:change_password.all_fields_required") });
+    fail(res, 400, t("profile:change_password.all_fields_required"), "all_fields_required");
     return;
   }
   if (newPassword !== confirmPassword) {
-    res.status(400).json({ error: t("profile:change_password.password_mismatch") });
+    fail(res, 400, t("profile:change_password.password_mismatch"), "password_mismatch");
     return;
   }
   if (newPassword.length < 8) {
-    res.status(400).json({ error: t("profile:change_password.password_too_short") });
+    fail(res, 400, t("profile:change_password.password_too_short"), "password_too_short");
     return;
   }
   // bcrypt reads only the first 72 bytes: a longer password would be silently cut
   if (Buffer.byteLength(newPassword, "utf8") > 72) {
-    res.status(400).json({ error: t("profile:change_password.password_too_long") });
+    fail(res, 400, t("profile:change_password.password_too_long"), "password_too_long");
     return;
   }
 
   const { em, user } = await findCurrentUser(req);
   if (!user) {
-    res.status(404).json({ error: t("profile:change_password.user_not_found") });
+    fail(res, 404, t("profile:change_password.user_not_found"), "user_not_found");
     return;
   }
 

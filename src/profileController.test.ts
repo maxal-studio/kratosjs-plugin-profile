@@ -293,3 +293,19 @@ describe('updateProfile email', () => {
 		expect(user.firstname).toBe('Ada');
 	});
 });
+
+describe('error answers', () => {
+	it('use the panel error shape (message, code), keeping `error` for older clients', async () => {
+		const missing = reply();
+		await changePassword(request({ newPassword: 'x' }), missing);
+		expect(missing.statusCode).toBe(400);
+		expect(missing.body).toMatchObject({ code: 'all_fields_required', message: expect.any(String) });
+		expect(missing.body.error).toBe(missing.body.message);
+
+		findOne.mockImplementation(async () => null);
+		const gone = reply();
+		await viewProfile(request({}), gone);
+		expect(gone.statusCode).toBe(404);
+		expect(gone.body).toMatchObject({ code: 'user_not_found' });
+	});
+});
