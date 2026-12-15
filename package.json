@@ -1,6 +1,6 @@
 {
   "name": "@maxal_studio/kratosjs-plugin-profile",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "description": "User profile page (edit details + change password) for KratosJs panels",
   "main": "./dist/server/index.js",
   "types": "./dist/server/index.d.ts",
@@ -17,7 +17,8 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "kratosjs": {
     "client": "@maxal_studio/kratosjs-plugin-profile/client"
@@ -25,7 +26,8 @@
   "scripts": {
     "build": "npm run clean && tsc -p tsconfig.server.json && tsc -p tsconfig.client.json",
     "clean": "rm -rf dist",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "test": "vitest run"
   },
   "keywords": [
     "kratosjs",
@@ -33,18 +35,16 @@
   ],
   "author": "MaxAl",
   "license": "ISC",
-  "dependencies": {
-    "bcrypt": "^6.0.0"
-  },
   "peerDependencies": {
-    "@maxal_studio/kratosjs-react": "^3.0.0",
-    "@maxal_studio/kratosjs": "^3.0.0",
+    "@maxal_studio/kratosjs-react": "^4.0.0",
+    "@maxal_studio/kratosjs": "^4.0.0",
     "react": "^19.0.0"
   },
   "devDependencies": {
-    "@types/bcrypt": "^6.0.0",
     "@types/react": "^19.2.5",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.10",
+    "@types/node": "^26.0.0"
   },
   "repository": {
     "type": "git",

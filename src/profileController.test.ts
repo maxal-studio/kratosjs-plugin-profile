@@ -1,0 +1,197 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MediaSigner, hashPassword, issueUploadReceipt, verifyPassword } from '@maxal_studio/kratosjs';
+import { changePassword, updateProfile, uploadAvatar, viewProfile } from './profileController';
+import { setProfileConfig } from './config';
+
+const USER_ID = '0b0d1a8e-5a3c-4c1e-9a3e-2f1c7d1b9e10';
+const signer = new MediaSigner('profile-test-secret-0123456789');
+
+class User {}
+let user: Record<string, any>;
+const findOne = vi.fn();
+
+const em = {
+	getMetadata: () => ({
+		get: () => ({ class: User }),
+		find: () => ({ primaryKeys: ['id'], properties: { id: { runtimeType: 'string' } } }),
+	}),
+	findOne,
+	assign: (target: any, data: any) => Object.assign(target, data),
+	flush: vi.fn(),
+};
+
+function request(body: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
+	return {
+		authUser: { id: USER_ID },
+		body,
+		panel: { getEm: () => em, getMediaSigner: () => signer },
+		resolveMediaUrl: async (m: any) => `/uploads/${m.key}`,
+		formatMediaKey: async (key: string, bucket?: string) => ({ key, bucket: bucket ?? 'local' }),
+		uploadMedia: vi.fn(async (_file: Buffer, options: any) => ({
+			key: `${options.path}/abc-${options.filename}`,
+			bucket: 'local',
+			url: '/uploads/x',
+			receipt: 'r',
+		})),
+		...extra,
+	} as any;
+}
+
+function reply() {
+	const r: any = { statusCode: 200, body: undefined };
+	r.status = (code: number) => {
+		r.statusCode = code;
+		return r;
+	};
+	r.json = (body: unknown) => {
+		r.body = body;
+		return r;
+	};
+	return r;
+}
+
+beforeEach(async () => {
+	setProfileConfig({ userEntity: 'User', driver: 'sql' });
+	user = {
+		id: USER_ID,
+		firstname: 'Ada',
+		email: 'ada@example.com',
+		password: await hashPassword('old-password'),
+		resetToken: 'secret-token',
+		profileMediaImage: { key: 'avatars/current.png', bucket: 'local' },
+	};
+	findOne.mockReset().mockImplementation(async () => user);
+	em.flush.mockReset();
+});
+
+describe('viewProfile', () => {
+	it('looks the user up by its UUID and never returns the password hash or other fields', async () => {
+		const res = reply();
+		await viewProfile(request(), res);
+		expect(findOne).toHaveBeenCalledWith(User, { id: USER_ID });
+		expect(res.body.data).toMatchObject({ id: USER_ID, firstname: 'Ada', email: 'ada@example.com' });
+		expect(res.body.data.password).toBeUndefined();
+		expect(res.body.data.resetToken).toBeUndefined();
+		expect(res.body.data.profileMediaImage.url).toBe('/uploads/avatars/current.png');
+	});
+});
+
+describe('updateProfile avatar', () => {
+	it('refuses a key that was not uploaded by this user through /profile/avatar', async () => {
+		const res = reply();
+		await updateProfile(request({ profileMediaImage: 'private/someone-elses-file.pdf' }), res);
+		expect(res.statusCode).toBe(400);
+		expect(user.profileMediaImage.key).toBe('avatars/current.png');
+
+		const forged = reply();
+		await updateProfile(
+			request({ profileMediaImage: { key: 'private/x.pdf', bucket: 'local', receipt: 'forged' } }),
+			forged,
+		);
+		expect(forged.statusCode).toBe(400);
+	});
+
+	it("refuses another user's receipt", async () => {
+		const receipt = issueUploadReceipt(signer, { userId: 'someone-else', bucket: 'local', key: 'avatars/new.png' });
+		const res = reply();
+		await updateProfile(request({ profileMediaImage: { key: 'avatars/new.png', bucket: 'local', receipt } }), res);
+		expect(res.statusCode).toBe(400);
+	});
+
+	it('accepts a new avatar with its receipt, keeps the current one, and removes on null', async () => {
+		const receipt = issueUploadReceipt(signer, { userId: USER_ID, bucket: 'local', key: 'avatars/new.png' });
+		const res = reply();
+		await updateProfile(request({ profileMediaImage: { key: 'avatars/new.png', bucket: 'local', receipt } }), res);
+		expect(res.statusCode).toBe(200);
+		expect(user.profileMediaImage).toEqual({ key: 'avatars/new.png', bucket: 'local' });
+		expect(res.body.data.password).toBeUndefined();
+
+		const same = reply();
+		await updateProfile(request({ firstname: 'Grace', profileMediaImage: 'avatars/new.png' }), same);
+		expect(same.statusCode).toBe(200);
+		expect(user.firstname).toBe('Grace');
+
+		const removed = reply();
+		await updateProfile(request({ profileMediaImage: null }), removed);
+		expect(user.profileMediaImage).toBeNull();
+	});
+
+	it('only writes the editable fields', async () => {
+		const res = reply();
+		await updateProfile(request({ firstname: 'Grace', password: 'x', role: 1 }), res);
+		expect(user.firstname).toBe('Grace');
+		expect(await verifyPassword('old-password', user.password)).toBe(true);
+		expect(user.role).toBeUndefined();
+	});
+});
+
+describe('changePassword', () => {
+	const body = { newPassword: 'new-password-1', confirmPassword: 'new-password-1' };
+
+	it('requires the current password', async () => {
+		const missing = reply();
+		await changePassword(request(body), missing);
+		expect(missing.statusCode).toBe(400);
+
+		const wrong = reply();
+		await changePassword(request({ ...body, currentPassword: 'not-it' }), wrong);
+		expect(wrong.statusCode).toBe(400);
+		expect(await verifyPassword('old-password', user.password)).toBe(true);
+		expect(em.flush).not.toHaveBeenCalled();
+	});
+
+	it('changes it with the right current password', async () => {
+		const res = reply();
+		await changePassword(request({ ...body, currentPassword: 'old-password' }), res);
+		expect(res.statusCode).toBe(200);
+		expect(await verifyPassword('new-password-1', user.password)).toBe(true);
+	});
+
+	it('refuses passwords longer than bcrypt reads', async () => {
+		const long = 'x'.repeat(73);
+		const res = reply();
+		await changePassword(
+			request({ currentPassword: 'old-password', newPassword: long, confirmPassword: long }),
+			res,
+		);
+		expect(res.statusCode).toBe(400);
+	});
+});
+
+describe('uploadAvatar', () => {
+	const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString('base64');
+
+	it('stores a real image under avatars/ with a name from its type, through req.uploadMedia', async () => {
+		const req = request({ file: png, contentType: 'image/png', filename: 'evil.html' });
+		const res = reply();
+		await uploadAvatar(req, res);
+		expect(res.statusCode).toBe(200);
+		expect(req.uploadMedia).toHaveBeenCalledWith(
+			expect.any(Buffer),
+			expect.objectContaining({ path: 'avatars', filename: 'avatar.png', contentType: 'image/png' }),
+		);
+		expect(res.body.data.receipt).toBe('r');
+	});
+
+	it('refuses other types and bytes that do not match the type', async () => {
+		for (const body of [
+			{ file: png, contentType: 'image/svg+xml' },
+			{ file: Buffer.from('<html>').toString('base64'), contentType: 'image/png' },
+			{ contentType: 'image/png' },
+		]) {
+			const req = request(body);
+			const res = reply();
+			await uploadAvatar(req, res);
+			expect(res.statusCode).toBe(400);
+			expect(req.uploadMedia).not.toHaveBeenCalled();
+		}
+	});
+
+	it('refuses images over 5 MB', async () => {
+		const big = Buffer.alloc(5 * 1024 * 1024 + 1);
+		big.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+		const res = reply();
+		await uploadAvatar(request({ file: big.toString('base64'), contentType: 'image/png' }), res);
+		expect(res.statusCode).toBe(413);
+	});
+});

@@ -19,13 +19,21 @@ export interface ProfileFormState {
 	email: string;
 	phone: string;
 	profileMediaImage: ProfileMedia | null;
-	/** Pending upload key (not yet saved) */
-	pendingImageKey: string | null;
+	/** A photo uploaded through /profile/avatar, not saved on the profile yet */
+	pendingImage: PendingAvatar | null;
 	/** Preview URL for pending or existing image */
 	avatarUrl: string | null;
 }
 
+/** What POST /profile/avatar answers: the receipt lets /profile/update accept the key. */
+export interface PendingAvatar {
+	key: string;
+	bucket: string;
+	receipt: string;
+}
+
 export interface PasswordFormState {
+	currentPassword: string;
 	newPassword: string;
 	confirmPassword: string;
 }

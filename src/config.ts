@@ -19,11 +19,3 @@ export function setProfileConfig(next: ProfileConfig): void {
 export function getProfileConfig(): ProfileConfig {
 	return config;
 }
-
-/**
- * Convert the auth user id into the entity's primary key type.
- * SQL drivers use numeric autoincrement ids; MongoDB uses string ObjectIds.
- */
-export function toUserId(id: string | number): string | number {
-	return config.driver === 'sql' ? Number(id) : String(id);
-}

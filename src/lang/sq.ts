@@ -11,6 +11,7 @@ const sq = {
 	'update_profile.profile_updated_successfully': 'Profili u përditësua me sukses',
 	'update_profile.failed_to_update_profile': 'Përditësimi i profilit dështoi',
 	'update_profile.user_not_found': 'Përdoruesi nuk u gjet',
+	'update_profile.invalid_image': 'Ngarkojeni sërish foton para se ta ruani',
 
 	'change_password.password_updated_successfully': 'Fjalëkalimi u përditësua me sukses',
 	'change_password.failed_to_change_password': 'Ndryshimi i fjalëkalimit dështoi',
@@ -18,8 +19,11 @@ const sq = {
 	'change_password.password_mismatch': 'Fjalëkalimet nuk përputhen',
 	'change_password.password_too_short': 'Fjalëkalimi është shumë i shkurtër',
 	'change_password.password_too_long': 'Fjalëkalimi është shumë i gjatë',
+	'change_password.current_password_invalid': 'Fjalëkalimi aktual nuk është i saktë',
 	'change_password.all_fields_required': 'Të gjitha fushat janë të detyrueshme',
 	// Client
+	'validation.image_too_large': 'Imazhi është më i madh se 5 MB',
+	'validation.current_password_required': 'Fjalëkalimi aktual është i detyrueshëm',
 	'validation.firstname_required': 'Emri është i detyrueshëm',
 	'validation.lastname_required': 'Mbiemri është i detyrueshëm',
 	'validation.email_required': 'Email-i është i detyrueshëm',
@@ -58,6 +62,7 @@ const sq = {
 	'form.update_password.title': 'Ndrysho Fjalëkalimin',
 	'form.update_password.description':
 		'Përdorni të paktën 8 karaktere. Do të qëndroni të identifikuar pas përditësimit.',
+	'form.update_password.current_password.label': 'Fjalëkalimi Aktual',
 	'form.update_password.new_password.label': 'Fjalëkalimi i Ri',
 	'form.update_password.confirm_password.label': 'Konfirmo Fjalëkalimin',
 	'form.update_password.button': 'Përditëso',

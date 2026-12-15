@@ -10,6 +10,7 @@ import {
   updateProfile,
   changePassword,
   viewProfile,
+  uploadAvatar,
 } from "./profileController";
 import { setProfileConfig, ProfilePluginOptions } from "./config";
 import en from "./lang/en";
@@ -64,6 +65,15 @@ export class ProfilePlugin extends Plugin {
       "/profile/change-password",
       adminRoute(panel),
       attachPanel(changePassword),
+    );
+    // The avatar has its own upload route (base64 JSON, 5 MB image → ~7 MB body),
+    // so the profile needs neither the global media routes nor their access hooks.
+    panel.route(
+      "post",
+      "/profile/avatar",
+      adminRoute(panel),
+      { bodyLimit: "8mb" },
+      attachPanel(uploadAvatar),
     );
   }
 }

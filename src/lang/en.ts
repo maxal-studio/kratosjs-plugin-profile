@@ -10,6 +10,7 @@ const en = {
 	'update_profile.profile_updated_successfully': 'Profile updated successfully',
 	'update_profile.failed_to_update_profile': 'Failed to update profile',
 	'update_profile.user_not_found': 'User not found',
+	'update_profile.invalid_image': 'Upload the photo again before saving',
 	'change_password.password_updated_successfully': 'Password updated successfully',
 	'change_password.failed_to_change_password': 'Failed to change password',
 	'change_password.user_not_found': 'User not found',
@@ -17,6 +18,7 @@ const en = {
 	'change_password.password_too_short': 'Password is too short',
 	'change_password.password_too_long': 'Password is too long',
 	'change_password.all_fields_required': 'All fields required',
+	'change_password.current_password_invalid': 'Your current password is not correct',
 	// Client
 	'validation.firstname_required': 'First name is required',
 	'validation.lastname_required': 'Last name is required',
@@ -28,6 +30,8 @@ const en = {
 	'validation.password_mismatch': 'Passwords do not match',
 	'validation.image_required': 'Please choose an image file.',
 	'validation.upload_failed': 'Failed to upload image',
+	'validation.image_too_large': 'The image is larger than 5 MB',
+	'validation.current_password_required': 'Current password is required',
 	'validation.upload_has_no_file_key': 'Upload did not return a file key',
 
 	password_update_success: 'Password updated successfully',
@@ -55,6 +59,7 @@ const en = {
 	// Update Password form
 	'form.update_password.title': 'Change Password',
 	'form.update_password.description': 'Use at least 8 characters. You&apos;ll stay signed in after updating.',
+	'form.update_password.current_password.label': 'Current Password',
 	'form.update_password.new_password.label': 'New Password',
 	'form.update_password.confirm_password.label': 'Confirm Password',
 	'form.update_password.button': 'Update',

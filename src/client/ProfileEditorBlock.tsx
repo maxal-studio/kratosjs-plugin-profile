@@ -14,7 +14,7 @@ import {
 	useTranslation,
 } from '@maxal_studio/kratosjs-react';
 import { AvatarUpload } from './AvatarUpload';
-import type { PasswordFormState, ProfileData, ProfileFormState, ProfileTab } from './types';
+import type { PasswordFormState, PendingAvatar, ProfileData, ProfileFormState, ProfileTab } from './types';
 
 function profileToFormState(data: ProfileData): ProfileFormState {
 	const media = data.profileMediaImage ?? null;
@@ -24,13 +24,13 @@ function profileToFormState(data: ProfileData): ProfileFormState {
 		email: data.email ?? '',
 		phone: data.phone ?? '',
 		profileMediaImage: media,
-		pendingImageKey: null,
+		pendingImage: null,
 		avatarUrl: media?.url ?? null,
 	};
 }
 
 function emptyPasswordState(): PasswordFormState {
-	return { newPassword: '', confirmPassword: '' };
+	return { currentPassword: '', newPassword: '', confirmPassword: '' };
 }
 
 export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentProps) {
@@ -106,11 +106,12 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 				phone: profileForm.phone.trim() || undefined,
 			};
 
-			if (profileForm.pendingImageKey) {
-				body.profileMediaImage = profileForm.pendingImageKey;
+			if (profileForm.pendingImage) {
+				// A new photo: the server accepts it with the upload's receipt
+				body.profileMediaImage = profileForm.pendingImage;
 			} else if (!profileForm.avatarUrl && !profileForm.profileMediaImage) {
 				body.profileMediaImage = null;
-			} else if (profileForm.profileMediaImage?.key && !profileForm.pendingImageKey) {
+			} else if (profileForm.profileMediaImage?.key) {
 				body.profileMediaImage = profileForm.profileMediaImage.key;
 			}
 
@@ -139,6 +140,9 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 
 	const validatePassword = (): boolean => {
 		const errors: Record<string, string> = {};
+		if (!passwordForm.currentPassword) {
+			errors.currentPassword = t('profile:validation.current_password_required');
+		}
 		if (!passwordForm.newPassword) errors.newPassword = t('profile:validation.password_required');
 		else if (passwordForm.newPassword.length < 8) {
 			errors.newPassword = t('profile:validation.password_length');
@@ -162,6 +166,7 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
 					body: JSON.stringify({
+						currentPassword: passwordForm.currentPassword,
 						newPassword: passwordForm.newPassword,
 						confirmPassword: passwordForm.confirmPassword,
 					}),
@@ -182,14 +187,14 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 		}
 	};
 
-	const handleAvatarChange = (key: string | null, previewUrl: string | null) => {
+	const handleAvatarChange = (upload: PendingAvatar | null, previewUrl: string | null) => {
 		setProfileForm(prev => {
 			if (!prev) return prev;
 			return {
 				...prev,
-				pendingImageKey: key,
+				pendingImage: upload,
 				avatarUrl: previewUrl,
-				profileMediaImage: key ? { key, url: previewUrl ?? undefined } : null,
+				profileMediaImage: upload ? { key: upload.key, url: previewUrl ?? undefined } : null,
 			};
 		});
 	};
@@ -243,7 +248,7 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 								{t('profile:form.update_profile.photo.label')}
 							</h2>
 							<AvatarUpload
-								value={profileForm.pendingImageKey ?? profileForm.profileMediaImage?.key ?? null}
+								value={profileForm.pendingImage?.key ?? profileForm.profileMediaImage?.key ?? null}
 								previewUrl={profileForm.avatarUrl}
 								onChange={handleAvatarChange}
 								apiBaseUrl={apiBaseUrl}
@@ -341,6 +346,28 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 
 						<div className="space-y-4 max-w-md">
 							<div>
+								<Label htmlFor="current-password" required>
+									{t('profile:form.update_password.current_password.label')}
+								</Label>
+								<Input
+									id="current-password"
+									type="password"
+									value={passwordForm.currentPassword}
+									onChange={e =>
+										setPasswordForm(prev => ({
+											...prev,
+											currentPassword: e.target.value,
+										}))
+									}
+									invalid={Boolean(fieldErrors.currentPassword)}
+									className="mt-1.5"
+									autoComplete="current-password"
+								/>
+								{fieldErrors.currentPassword && (
+									<p className="mt-1 text-xs text-danger">{fieldErrors.currentPassword}</p>
+								)}
+							</div>
+							<div>
 								<Label htmlFor="new-password" required>
 									{t('profile:form.update_password.new_password.label')}
 								</Label>
@@ -391,7 +418,8 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 								variant="primary"
 								loading={savingPassword}
 								disabled={
-									savingPassword || (!passwordForm.newPassword && !passwordForm.confirmPassword)
+									savingPassword ||
+									(!passwordForm.currentPassword && !passwordForm.newPassword && !passwordForm.confirmPassword)
 								}
 								onClick={handleSavePassword}>
 								{t('profile:form.update_password.button')}

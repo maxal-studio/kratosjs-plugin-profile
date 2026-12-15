@@ -2,10 +2,16 @@ import { useRef, useState } from 'react';
 import { Camera, Loader2, Trash2, User } from 'lucide-react';
 import { authenticatedFetch, cn, useTranslation } from '@maxal_studio/kratosjs-react';
 
+import type { PendingAvatar } from './types';
+
+/** Must match AVATAR_MAX_BYTES on the server. */
+const MAX_BYTES = 5 * 1024 * 1024;
+const TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+
 interface AvatarUploadProps {
 	value: string | null;
 	previewUrl: string | null;
-	onChange: (key: string | null, previewUrl: string | null) => void;
+	onChange: (upload: PendingAvatar | null, previewUrl: string | null) => void;
 	apiBaseUrl?: string;
 	disabled?: boolean;
 }
@@ -25,8 +31,12 @@ export function AvatarUpload({ value, previewUrl, onChange, apiBaseUrl, disabled
 	const [error, setError] = useState<string | null>(null);
 
 	const handleFile = async (file: File) => {
-		if (!apiBaseUrl || !file.type.startsWith('image/')) {
+		if (!apiBaseUrl || !TYPES.includes(file.type)) {
 			setError(t('profile:validation.image_required'));
+			return;
+		}
+		if (file.size > MAX_BYTES) {
+			setError(t('profile:validation.image_too_large'));
 			return;
 		}
 
@@ -37,17 +47,11 @@ export function AvatarUpload({ value, previewUrl, onChange, apiBaseUrl, disabled
 		try {
 			const base64 = await fileToBase64(file);
 			const response = await authenticatedFetch(
-				`${apiBaseUrl}/media/upload`,
+				`${apiBaseUrl}/profile/avatar`,
 				{
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						file: base64,
-						filename: file.name,
-						contentType: file.type,
-						fieldName: 'profileMediaImage',
-						isArray: false,
-					}),
+					body: JSON.stringify({ file: base64, contentType: file.type }),
 				},
 				apiBaseUrl,
 			);
@@ -58,11 +62,11 @@ export function AvatarUpload({ value, previewUrl, onChange, apiBaseUrl, disabled
 			}
 
 			const result = await response.json();
-			const key = result.data?.key;
+			const { key, bucket, receipt } = result.data ?? {};
 			const url = result.data?.url || blobUrl;
-			if (!key) throw new Error(t('profile:validation.upload_failed'));
+			if (!key || !bucket || !receipt) throw new Error(t('profile:validation.upload_failed'));
 
-			onChange(key, url);
+			onChange({ key, bucket, receipt }, url);
 		} catch (err: any) {
 			URL.revokeObjectURL(blobUrl);
 			setError(err.message || t('profile:validation.upload_failed'));
