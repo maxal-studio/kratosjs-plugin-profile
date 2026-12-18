@@ -34,7 +34,7 @@
     "kratosjs-plugin"
   ],
   "author": "MaxAl",
-  "license": "ISC",
+  "license": "MIT",
   "peerDependencies": {
     "@maxal_studio/kratosjs-react": "^4.0.0",
     "@maxal_studio/kratosjs": "^4.0.0",

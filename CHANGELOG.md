@@ -4,6 +4,10 @@
 
 For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x`.
 
+### License
+
+- MIT (was ISC), with a `LICENSE` file in the package.
+
 ### Action needed
 
 - Upgrade `@maxal_studio/kratosjs` and `@maxal_studio/kratosjs-react` to `^4.0.0` together with this plugin.

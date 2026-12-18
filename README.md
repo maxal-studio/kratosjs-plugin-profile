@@ -99,3 +99,7 @@ The plugin does not use that route. The receipt is not core's upload receipt: th
 delete routes don't accept it.
 
 Profiles answer `profileMediaImage` as `{ key, bucket, url }` only.
+
+## License
+
+[MIT](./LICENSE)
