@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MediaSigner, MemoryRateLimitStore, hashPassword, issueUploadReceipt, verifyPassword } from '@maxal_studio/kratosjs';
+import { HttpError, MediaSigner, hashPassword, issueUploadReceipt, verifyPassword } from '@maxal_studio/kratosjs';
 import { changePassword, updateProfile, uploadAvatar, viewProfile } from './profileController';
 import { setProfileConfig } from './config';
 
@@ -8,8 +8,42 @@ const signer = new MediaSigner('profile-test-secret-0123456789');
 
 class User {}
 let user: Record<string, any>;
-let store: MemoryRateLimitStore;
-let auth: { hasSessionVersions: () => boolean; revokeSessions: any; renewSession: any };
+/** Wrong passwords per user before 429 in these tests (core's `factorAttempts.max`). */
+const MAX = 5;
+let auth: ReturnType<typeof fakeAuth>;
+
+/**
+ * The part of core's AuthService (`panel.auth()`) the controller uses: the factor budget,
+ * fresh auth (fresh unless `stale`), session rotation, the store's sessions and the tokens.
+ * The real flow is tested on a real Panel in test/sessions.test.ts.
+ */
+function fakeAuth() {
+	const counts = new Map<string, number>();
+	const key = (m: string, s: string, id: string) => `factor:${m}:${s}:${id}`;
+	const state = { stale: false };
+	return {
+		state,
+		counts,
+		getPanelGuard: () => 'admin',
+		getGuard: () => ({ users: 'default' }),
+		factors: {
+			blocked: async (m: string, s: string, id: string) => ((counts.get(key(m, s, id)) ?? 0) >= MAX ? 900 : null),
+			failed: vi.fn(async (m: string, s: string, id: string) => {
+				const next = (counts.get(key(m, s, id)) ?? 0) + 1;
+				counts.set(key(m, s, id), next);
+				return next >= MAX ? 900 : null;
+			}),
+			succeeded: async (m: string, s: string, id: string) => void counts.delete(key(m, s, id)),
+		},
+		assertFreshAuth: vi.fn(async () => {
+			if (state.stale) throw new HttpError(403, 'Confirm first', { code: 'fresh_auth_required' });
+		}),
+		rotateSession: vi.fn(async () => 'new-csrf'),
+		getStore: () => ({ sessions: { listForUser: async () => [], deleteForUser: vi.fn(async () => 2) } }),
+		tokens: { list: vi.fn(async () => [{ id: 't1' }, { id: 't2' }]), revoke: vi.fn(async () => true) },
+		events: { emit: vi.fn(async () => undefined) },
+	};
+}
 const findOne = vi.fn();
 /** The rows the email lookups search (the signed-in user by default). */
 let emailRows: () => Record<string, any>[] = () => [user];
@@ -41,8 +75,7 @@ function request(body: Record<string, unknown> = {}, extra: Record<string, unkno
 		panel: {
 			getEm: () => em,
 			getMediaSigner: () => signer,
-			getRateLimitStore: () => store,
-			getAuthManager: () => auth,
+			getAuthService: () => auth,
 		},
 		resolveMediaUrl: async (m: any) => `/uploads/${m.key}`,
 		formatMediaKey: async (key: string, bucket?: string) => ({ key, bucket: bucket ?? 'local' }),
@@ -85,8 +118,7 @@ beforeEach(async () => {
 	};
 	findOne.mockReset().mockImplementation(async () => user);
 	emailRows = () => [user];
-	store = new MemoryRateLimitStore();
-	auth = { hasSessionVersions: () => true, revokeSessions: vi.fn(), renewSession: vi.fn() };
+	auth = fakeAuth();
 	em.flush.mockReset();
 });
 
@@ -175,10 +207,13 @@ describe('updateProfile avatar', () => {
 describe('changePassword', () => {
 	const body = { newPassword: 'new-password-1', confirmPassword: 'new-password-1' };
 
-	it('requires the current password', async () => {
+	it('requires the current password, or fresh auth without it', async () => {
+		auth.state.stale = true;
 		const missing = reply();
 		await changePassword(request(body), missing);
-		expect(missing.statusCode).toBe(400);
+		expect(missing.statusCode).toBe(403);
+		expect(missing.body.code).toBe('fresh_auth_required');
+		expect(auth.assertFreshAuth).toHaveBeenCalledWith(expect.anything(), 'password.change');
 
 		const wrong = reply();
 		await changePassword(request({ ...body, currentPassword: 'not-it' }), wrong);
@@ -194,15 +229,18 @@ describe('changePassword', () => {
 		expect(await verifyPassword('new-password-1', user.password)).toBe(true);
 	});
 
-	it('ends the other sessions and keeps this one after a change', async () => {
+	it('rotates this session, ends the others and revokes the tokens after a change', async () => {
 		const res = reply();
 		await changePassword(request({ ...body, currentPassword: 'old-password' }), res);
-		expect(auth.revokeSessions).toHaveBeenCalledWith(USER_ID);
-		expect(auth.renewSession).toHaveBeenCalledWith(res, { id: USER_ID });
+		expect(res.statusCode).toBe(200);
+		expect(auth.rotateSession).toHaveBeenCalled();
+		expect(auth.tokens.revoke).toHaveBeenCalledTimes(2);
+		expect(res.body.data).toMatchObject({ tokensRevoked: 2 });
+		expect(auth.events.emit).toHaveBeenCalledWith('session_revoked', expect.objectContaining({ userId: USER_ID }));
 	});
 
-	it('limits wrong current passwords per user (429), even if the right one comes next', async () => {
-		for (let i = 0; i < 5; i++) {
+	it("limits wrong current passwords on core's password factor budget (429), even if the right one comes next", async () => {
+		for (let i = 0; i < MAX; i++) {
 			const wrong = reply();
 			await changePassword(request({ ...body, currentPassword: `guess-${i}` }), wrong);
 			expect(wrong.statusCode).toBe(400);
@@ -220,28 +258,12 @@ describe('changePassword', () => {
 		expect(email.statusCode).toBe(429);
 	});
 
-	it('checks at most 5 guesses when they arrive in parallel, then refuses the right one', async () => {
-		const guesses = Array.from({ length: 20 }, (_, i) => `guess-${i}`);
-		const answers = await Promise.all(
-			[...guesses, 'old-password'].map(async currentPassword => {
-				const res = reply();
-				await changePassword(request({ ...body, currentPassword }), res);
-				return res;
-			}),
-		);
-		expect(answers.filter(r => r.statusCode === 400)).toHaveLength(5);
-		expect(answers.filter(r => r.statusCode === 429)).toHaveLength(16);
-		expect(answers.at(-1)!.statusCode).toBe(429);
-		expect(await verifyPassword('old-password', user.password)).toBe(true);
-		expect(em.flush).not.toHaveBeenCalled();
-	});
-
 	it('clears the count after the right password', async () => {
 		for (let i = 0; i < 4; i++) await changePassword(request({ ...body, currentPassword: `guess-${i}` }), reply());
 		const ok = reply();
 		await changePassword(request({ ...body, currentPassword: 'old-password' }), ok);
 		expect(ok.statusCode).toBe(200);
-		expect(await store.get(`profile:password:${USER_ID}`)).toBeNull();
+		expect(auth.counts.get(`factor:password:default:${USER_ID}`)).toBeUndefined();
 	});
 
 	it('refuses passwords longer than bcrypt reads', async () => {
@@ -329,6 +351,22 @@ describe('updateProfile email', () => {
 		await updateProfile(request({ email: ' New@Example.com ', currentPassword: 'old-password' }), ok);
 		expect(ok.statusCode).toBe(200);
 		// Stored the way sign-in looks it up (core lowercases the login email)
+		expect(user.email).toBe('new@example.com');
+	});
+
+	it('a user without a password (OAuth only) changes it with fresh auth (email.change)', async () => {
+		user.password = null;
+		auth.state.stale = true;
+		const refused = reply();
+		await updateProfile(request({ email: 'new@example.com' }), refused);
+		expect(refused.statusCode).toBe(403);
+		expect(auth.assertFreshAuth).toHaveBeenCalledWith(expect.anything(), 'email.change');
+		expect(user.email).toBe('ada@example.com');
+
+		auth.state.stale = false;
+		const ok = reply();
+		await updateProfile(request({ email: 'new@example.com' }), ok);
+		expect(ok.statusCode).toBe(200);
 		expect(user.email).toBe('new@example.com');
 	});
 

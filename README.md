@@ -1,7 +1,8 @@
 # @maxal_studio/kratosjs-plugin-profile
 
 Adds a **Profile** page to a KratosJs admin panel where the logged-in user can edit
-their own details (name, email, phone, avatar) and change their password. Works on
+their own details (name, email, phone, avatar), change their password, see where they are
+signed in, revoke their access tokens and connect or disconnect sign-in accounts (OAuth). Works on
 both MongoDB and SQL, with numeric or string (UUID) user ids.
 
 ![Profile Details](./images/profile_1.png)
@@ -14,8 +15,8 @@ both MongoDB and SQL, with numeric or string (UUID) user ids.
 npm install @maxal_studio/kratosjs-plugin-profile
 ```
 
-Version 4 needs `@maxal_studio/kratosjs` `^4.0.0`. For KratosJs 3, install
-`@maxal_studio/kratosjs-plugin-profile@3`.
+Version 5 needs `@maxal_studio/kratosjs` and `@maxal_studio/kratosjs-react` `^5.0.0`. For
+KratosJs 4, install `@maxal_studio/kratosjs-plugin-profile@4`.
 
 ## Register
 
@@ -54,7 +55,8 @@ hash, a role) is sent to the browser or can be changed from the page.
 
 Changing the email (the sign-in name) needs the current password, like changing the password:
 the bundled page shows a password field when the email changes (`currentPassword` in the
-`POST /profile/update` body). Emails are stored trimmed and lowercased (core's sign-in looks
+`POST /profile/update` body). A user with no password (OAuth sign-in only) instead needs a
+recent sign-in or confirmation (core's fresh-auth action `'email.change'`). Emails are stored trimmed and lowercased (core's sign-in looks
 them up lowercased), must look like an address, and must not belong to another user in any
 letter case (`409`; rows saved before with their case still count). The email must be a
 string: `""` or `null` answers `400` (`email_invalid`). The other text fields accept a string
@@ -62,15 +64,27 @@ or `null`, up to 255 characters; a number or an object answers `400` (`invalid_f
 
 ## Password checks and sessions
 
-Wrong current passwords (on a password or email change) are counted per user: after 5 in
-15 minutes the routes answer `429` with `Retry-After`. Each attempt is counted before the
-password is checked (the count is cleared when it is right), so parallel requests can't get
-more than 5 guesses checked. Counts live in the panel's rate-limit store
-(`panel.http({ rateLimitStore })`), shared with core's sign-in limits.
+A password change needs the current password (`currentPassword`) or, without it, a recent
+sign-in or confirmation (core's fresh-auth action `'password.change'`, 5 minutes by default:
+`403 fresh_auth_required`, and the admin panel asks the user to confirm). A user with no
+password yet (OAuth only) sets one that way; the page hides the current-password field for
+them.
 
-When the panel keeps session versions (`auth({ userFields: { sessionVersion: 'tokenVersion' } })`),
-a password change ends every other session of the user and keeps the current browser signed
-in with fresh tokens.
+Wrong current passwords (on a password or email change) count on core's per-user `password`
+factor budget, the one sign-in and `POST /auth/confirm` use (`auth({ factorAttempts })`,
+default 10 in 15 minutes): when it is spent, the routes answer `429` with `Retry-After`, even
+for the right password.
+
+After a password change, this session gets a new id (core's `rotateSession`), and **every
+other session of the user ends, and every personal access token of the user is revoked**
+(`session_revoked` and `token_revoked` auth events). The answer says how many:
+`data: { sessionsEnded, tokensRevoked, signedOut }`. Sessions of a cached guard
+(`sessionGuard({ cacheMs })`) on other instances end within `cacheMs`.
+
+The **Security** tab lists the user's sessions (device, IP, last activity; this one marked) and
+tokens, with **Sign out other sessions** and **Revoke** per token; and, when the panel offers
+OAuth sign-in, the linked accounts with Connect and Disconnect (core's `/auth/identities`
+routes, which need a recent confirmation).
 
 ## Routes
 
@@ -80,8 +94,13 @@ All under the panel's API base path, signed-in users only:
 | ------------------------------ | ------------------------------------------------------------------------ |
 | `GET /profile`                 | The signed-in user's profile                                             |
 | `POST /profile/update`         | Saves the editable fields and the avatar (`currentPassword` for a new email) |
-| `POST /profile/change-password`| Needs `currentPassword`, `newPassword`, `confirmPassword` (8–72 bytes)   |
+| `POST /profile/change-password`| `newPassword`, `confirmPassword` (8–72 bytes), and `currentPassword` or fresh auth |
 | `POST /profile/avatar`         | Stores a new avatar (`{ file: base64, contentType }`), answers a receipt |
+| `GET /profile/sessions`        | `{ sessions, tokens }`: the user's sessions (no ids) and tokens         |
+| `POST /profile/sessions/revoke-others` | Ends the user's other sessions                                   |
+| `POST /profile/tokens/:id/revoke` | Revokes one of the user's tokens (`404` for any other)               |
+
+The routes take JSON bodies only (core answers `415` to a form post).
 
 ## Avatars
 

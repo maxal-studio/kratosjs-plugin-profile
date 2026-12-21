@@ -11,6 +11,9 @@ import {
   changePassword,
   viewProfile,
   uploadAvatar,
+  listSessions,
+  revokeOtherSessions,
+  revokeToken,
 } from "./profileController";
 import { setProfileConfig, ProfilePluginOptions } from "./config";
 import en from "./lang/en";
@@ -65,6 +68,20 @@ export class ProfilePlugin extends Plugin {
       "/profile/change-password",
       adminRoute(panel),
       attachPanel(changePassword),
+    );
+    // Where the user is signed in (KratosJs 5 sessions) and their personal access tokens
+    panel.route("get", "/profile/sessions", adminRoute(panel), attachPanel(listSessions));
+    panel.route(
+      "post",
+      "/profile/sessions/revoke-others",
+      adminRoute(panel),
+      attachPanel(revokeOtherSessions),
+    );
+    panel.route(
+      "post",
+      "/profile/tokens/:id/revoke",
+      adminRoute(panel),
+      attachPanel(revokeToken),
     );
     // The avatar has its own upload route (base64 JSON, 5 MB image → ~7 MB body),
     // so the profile needs neither the global media routes nor their access hooks.

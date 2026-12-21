@@ -14,6 +14,7 @@ import {
 	useTranslation,
 } from '@maxal_studio/kratosjs-react';
 import { AvatarUpload } from './AvatarUpload';
+import { SecuritySessions } from './SecuritySessions';
 import type { PasswordFormState, PendingAvatar, ProfileData, ProfileFormState, ProfileTab } from './types';
 
 function profileToFormState(data: ProfileData): ProfileFormState {
@@ -48,6 +49,8 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 	// Changing the email (the sign-in name) needs the current password
 	const [savedEmail, setSavedEmail] = useState('');
 	const [emailPassword, setEmailPassword] = useState('');
+	// No password yet (OAuth-only): the change asks core to confirm who the user is instead
+	const [hasPassword, setHasPassword] = useState(true);
 
 	const isProfileDirty = profileForm ? JSON.stringify(profileForm) !== savedProfileSnapshot : false;
 
@@ -67,6 +70,7 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 			setSavedProfileSnapshot(JSON.stringify(form));
 			setSavedEmail(form.email);
 			setEmailPassword('');
+			setHasPassword(data.hasPassword !== false);
 		} catch (err: any) {
 			setError(err.message || 'Failed to load profile');
 		} finally {
@@ -99,7 +103,7 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 		else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profileForm.email.trim())) {
 			errors.email = t('profile:profile:validation.email_invalid');
 		}
-		if (emailChanged && !emailPassword) {
+		if (emailChanged && hasPassword && !emailPassword) {
 			errors.emailPassword = t('profile:update_profile.email_needs_password');
 		}
 		setFieldErrors(errors);
@@ -117,7 +121,7 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 				email: profileForm.email.trim(),
 				phone: profileForm.phone.trim() || undefined,
 			};
-			if (emailChanged) body.currentPassword = emailPassword;
+			if (emailChanged && hasPassword) body.currentPassword = emailPassword;
 
 			if (profileForm.pendingImage) {
 				// A new photo: the server accepts it with the upload's receipt
@@ -153,7 +157,7 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 
 	const validatePassword = (): boolean => {
 		const errors: Record<string, string> = {};
-		if (!passwordForm.currentPassword) {
+		if (hasPassword && !passwordForm.currentPassword) {
 			errors.currentPassword = t('profile:validation.current_password_required');
 		}
 		if (!passwordForm.newPassword) errors.newPassword = t('profile:validation.password_required');
@@ -179,7 +183,7 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
 					body: JSON.stringify({
-						currentPassword: passwordForm.currentPassword,
+						...(passwordForm.currentPassword ? { currentPassword: passwordForm.currentPassword } : {}),
 						newPassword: passwordForm.newPassword,
 						confirmPassword: passwordForm.confirmPassword,
 					}),
@@ -192,6 +196,13 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 			}
 			setPasswordForm(emptyPasswordState());
 			setFieldErrors({});
+			if (result.data?.signedOut) {
+				// This session could not be told apart from the others: all ended
+				toast.success(t('profile:password_change_signed_out'));
+				window.location.reload();
+				return;
+			}
+			setHasPassword(true);
 			toast.success(t('profile:password_update_success'));
 		} catch (err: any) {
 			toast.error(err.message || t('profile:password_update_failed'));
@@ -317,7 +328,7 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 								/>
 								{fieldErrors.email && <p className="mt-1 text-xs text-danger">{fieldErrors.email}</p>}
 							</div>
-							{emailChanged && (
+							{emailChanged && hasPassword && (
 								<div>
 									<Label htmlFor="profile-email-password" required>
 										{t('profile:form.update_profile.email_password.label')}
@@ -387,6 +398,7 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 						</div>
 
 						<div className="space-y-4 max-w-md">
+							{hasPassword && (
 							<div>
 								<Label htmlFor="current-password" required>
 									{t('profile:form.update_password.current_password.label')}
@@ -409,6 +421,7 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 									<p className="mt-1 text-xs text-danger">{fieldErrors.currentPassword}</p>
 								)}
 							</div>
+							)}
 							<div>
 								<Label htmlFor="new-password" required>
 									{t('profile:form.update_password.new_password.label')}
@@ -470,6 +483,7 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 					</div>
 				</Card>
 			)}
+			{activeTab === 'security' && apiBaseUrl && <SecuritySessions apiBaseUrl={apiBaseUrl} />}
 		</div>
 	);
 }

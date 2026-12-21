@@ -1,6 +1,6 @@
 {
   "name": "@maxal_studio/kratosjs-plugin-profile",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "description": "User profile page (edit details + change password) for KratosJs panels",
   "main": "./dist/server/index.js",
   "types": "./dist/server/index.d.ts",
@@ -36,15 +36,16 @@
   "author": "MaxAl",
   "license": "MIT",
   "peerDependencies": {
-    "@maxal_studio/kratosjs-react": "^4.0.0",
-    "@maxal_studio/kratosjs": "^4.0.0",
+    "@maxal_studio/kratosjs": "^5.0.0",
+    "@maxal_studio/kratosjs-react": "^5.0.0",
     "react": "^19.0.0"
   },
   "devDependencies": {
+    "@mikro-orm/sqlite": "7.2.16",
+    "@types/node": "^26.0.0",
     "@types/react": "^19.2.5",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.10",
-    "@types/node": "^26.0.0"
+    "vitest": "^4.1.10"
   },
   "repository": {
     "type": "git",

@@ -11,6 +11,8 @@ export interface ProfileData {
 	phone?: string;
 	role?: string;
 	profileMediaImage?: ProfileMedia | null;
+	/** Whether the user has a password (an OAuth-only user sets one after confirming who they are). */
+	hasPassword?: boolean;
 }
 
 export interface ProfileFormState {

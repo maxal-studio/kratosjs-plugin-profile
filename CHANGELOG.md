@@ -1,5 +1,31 @@
 # Changelog
 
+## 5.0.0
+
+For KratosJs 5 (`@maxal_studio/kratosjs` and `@maxal_studio/kratosjs-react` `^5.0.0`). For
+KratosJs 4, stay on `4.x`.
+
+### Action needed
+
+- Upgrade `@maxal_studio/kratosjs` and `@maxal_studio/kratosjs-react` to `^5.0.0` together with
+  this plugin.
+- **A password change ends the user's other sessions and revokes their tokens.** 4.x called
+  `getAuthManager().revokeSessions()`, which KratosJs 5 does not have, so under 5.0 a 4.x
+  plugin silently ended nothing. Scripts that change a password through
+  `POST /profile/change-password` with a personal access token lose that token.
+- **The current password counts on core's `password` factor budget** (`auth({ factorAttempts })`,
+  default 10 per 15 minutes, shared with sign-in and `POST /auth/confirm`). The plugin's own
+  limit (5 per 15 minutes in the rate-limit store) is gone.
+- `POST /profile/change-password` without `currentPassword` needs fresh auth
+  (`'password.change'`) instead of answering `400`; an email change by a user without a
+  password needs `'email.change'`.
+
+### Added
+
+- `GET /profile/sessions`, `POST /profile/sessions/revoke-others`, `POST /profile/tokens/:id/revoke`
+  and the Security tab's sessions, tokens and linked accounts (core's `/auth/identities`).
+- `hasPassword` in `GET /profile`.
+
 ## 4.0.0
 
 For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x`.

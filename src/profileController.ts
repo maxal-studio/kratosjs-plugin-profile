@@ -8,6 +8,8 @@ import {
   HttpError,
   MediaSigner,
   sendError,
+  type AuthService,
+  type StoredSession,
 } from "@maxal_studio/kratosjs";
 import { getProfileConfig } from "./config";
 
@@ -42,17 +44,25 @@ const MAX_FIELD_LENGTH = 255;
 /** A plain address check (the client runs the same one); 254 is the SMTP limit. */
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Wrong current passwords accepted per user before 429, and the window they count in. */
-export const PASSWORD_ATTEMPTS = 5;
-const PASSWORD_WINDOW_MS = 15 * 60 * 1000;
+/**
+ * The auth runtime (`panel.auth()`, KratosJs 5). The profile needs it for the password's
+ * attempt budget, fresh auth and the session/token calls.
+ */
+function authOf(req: KratosRequest): AuthService {
+  const auth = req.panel?.getAuthService?.();
+  if (!auth) throw new HttpError(500, "The profile plugin needs panel.auth(...)", { code: "auth_not_configured" });
+  return auth;
+}
+
+/** The request's user source (`req.auth.userSource`), the panel guard's by default. */
+function userSourceOf(req: KratosRequest, auth: AuthService): string {
+  return req.auth?.userSource ?? (auth.getGuard(auth.getPanelGuard()) as { users?: string } | undefined)?.users ?? "default";
+}
 
 /**
- * Check the user's current password, counting wrong answers per user in the panel's
- * rate-limit store: a stolen session can't guess it. The attempt is counted before the
- * password is checked (and the count cleared when it is right), so parallel requests
- * can't all be checked before the first one is counted: at most `PASSWORD_ATTEMPTS`
- * guesses per window are ever verified. Answers 400 or 429 itself and returns false
- * when the request must stop.
+ * Check the user's current password on core's per-user `password` factor budget (the one
+ * sign-in and POST /auth/confirm count on, `auth({ factorAttempts })`): a stolen session
+ * can't guess it. Answers 400 or 429 itself and returns false when the request must stop.
  */
 async function checkCurrentPassword(
   req: KratosRequest,
@@ -60,20 +70,75 @@ async function checkCurrentPassword(
   user: any,
   password: string,
 ): Promise<boolean> {
-  const store = req.panel?.getRateLimitStore?.();
-  const key = `profile:password:${user.id}`;
-  const entry = store ? await store.increment(key, PASSWORD_WINDOW_MS) : null;
-  if (entry && entry.count > PASSWORD_ATTEMPTS) {
-    res.header("Retry-After", String(Math.max(1, Math.ceil((entry.resetAt - Date.now()) / 1000))));
+  const auth = authOf(req);
+  const source = userSourceOf(req, auth);
+  const id = String(user.id);
+  const blocked = await auth.factors.blocked("password", source, id);
+  if (blocked !== null) {
+    const retryAfter = Math.max(1, Math.ceil(blocked));
+    res.header("Retry-After", String(retryAfter));
     fail(res, 429, t("profile:change_password.too_many_attempts"), "too_many_attempts");
     return false;
   }
-  if (!(await verifyPassword(password, user.password))) {
+  const hash = typeof user.password === "string" ? user.password : "";
+  if (!hash || !(await verifyPassword(password, hash))) {
+    await auth.factors.failed("password", source, id);
     fail(res, 400, t("profile:change_password.current_password_invalid"), "current_password_invalid");
     return false;
   }
-  await store?.reset(key);
+  await auth.factors.succeeded("password", source, id);
   return true;
+}
+
+/**
+ * Fresh auth for `action` (core's fresh-auth list: `password.change`, `email.change`).
+ * Answers 403 itself and returns false when the session is not fresh enough.
+ */
+async function checkFresh(req: KratosRequest, res: KratosReply, action: string): Promise<boolean> {
+  try {
+    await authOf(req).assertFreshAuth(req, action);
+    return true;
+  } catch (error) {
+    if (error instanceof HttpError) {
+      sendError(res, error, req, { legacyErrorField: true });
+      return false;
+    }
+    throw error;
+  }
+}
+
+/** The user's session rows of the request's guard; `current` is this request's session. */
+async function sessionRows(req: KratosRequest): Promise<{ rows: StoredSession[]; current: StoredSession[] }> {
+  const auth = authOf(req);
+  const source = userSourceOf(req, auth);
+  const rows = (await auth.getStore().sessions.listForUser(source, String(req.authUser!.id))).filter(
+    (row) => row.stage === "active",
+  );
+  // The session's id is never exposed: this request's row is the live (not rotated) one of
+  // its guard created at its sign-in. Two sign-ins in the same millisecond match both: then
+  // neither counts as this one.
+  const createdAt = req.auth?.session?.createdAt?.getTime();
+  const current = rows.filter(
+    (row) => !row.rotatedAt && row.guard === req.auth?.guard && createdAt !== undefined && row.createdAt.getTime() === createdAt,
+  );
+  return { rows, current };
+}
+
+/**
+ * End the user's other sessions (every guard of the user source) and keep this one. When
+ * this one cannot be told apart, every session ends (fail closed): `{ signedOut: true }`.
+ */
+async function endOtherSessions(req: KratosRequest): Promise<{ sessions: number; signedOut: boolean }> {
+  const auth = authOf(req);
+  const source = userSourceOf(req, auth);
+  const userId = String(req.authUser!.id);
+  const { current } = await sessionRows(req);
+  const keep = current.length === 1 ? current[0].idHash : undefined;
+  const sessions = await auth
+    .getStore()
+    .sessions.deleteForUser(source, userId, keep ? { exceptIdHash: keep } : undefined);
+  await auth.events.emit("session_revoked", { userSource: source, userId, sessions, tokens: 0 });
+  return { sessions, signedOut: !keep };
 }
 
 /** Largest avatar accepted by POST /profile/avatar (decoded bytes). */
@@ -181,6 +246,8 @@ async function toProfile(req: KratosRequest, user: any): Promise<Record<string, 
   for (const field of PROFILE_FIELDS) {
     if (user[field] !== undefined) data[field] = user[field];
   }
+  // Whether the user has a password to type (an OAuth-only user sets one with fresh auth)
+  data.hasPassword = typeof user.password === "string" && user.password !== "";
   if (user.profileMediaImage && req.resolveMediaUrl) {
     data.profileMediaImage = {
       key: user.profileMediaImage.key,
@@ -298,12 +365,16 @@ export async function updateProfile(req: KratosRequest, res: KratosReply): Promi
     }
     const currentEmail = typeof user.email === "string" ? user.email.trim().toLowerCase() : "";
     if (email !== currentEmail) {
+      // The current password, or (no password typed) a recent sign-in or confirmation
       const currentPassword = body.currentPassword;
-      if (typeof currentPassword !== "string" || !currentPassword) {
+      if (typeof currentPassword === "string" && currentPassword) {
+        if (!(await checkCurrentPassword(req, res, user, currentPassword))) return;
+      } else if (!(typeof user.password === "string" && user.password)) {
+        if (!(await checkFresh(req, res, "email.change"))) return;
+      } else {
         fail(res, 400, t("profile:update_profile.email_needs_password"), "email_needs_password");
         return;
       }
-      if (!(await checkCurrentPassword(req, res, user, currentPassword))) return;
       const owners = await findEmailOwners(em, entity, email);
       if (owners.some(owner => String(owner.id) !== String(user.id))) {
         fail(res, 409, t("profile:update_profile.email_taken"), "email_taken");
@@ -363,11 +434,11 @@ export async function changePassword(req: KratosRequest, res: KratosReply): Prom
   }
 
   const { currentPassword, newPassword, confirmPassword } = (req.body ?? {}) as Record<string, unknown>;
+  const hasCurrent = typeof currentPassword === "string" && currentPassword !== "";
   if (
-    typeof currentPassword !== "string" ||
+    (currentPassword !== undefined && currentPassword !== null && typeof currentPassword !== "string") ||
     typeof newPassword !== "string" ||
     typeof confirmPassword !== "string" ||
-    !currentPassword ||
     !newPassword ||
     !confirmPassword
   ) {
@@ -394,21 +465,100 @@ export async function changePassword(req: KratosRequest, res: KratosReply): Prom
     return;
   }
 
-  // A signed-in session alone (a borrowed laptop, a stolen token) cannot change the password
-  if (!(await checkCurrentPassword(req, res, user, currentPassword))) return;
+  // A signed-in session alone (a borrowed laptop, a stolen cookie) cannot change the
+  // password: the current one, or a recent sign-in or confirmation (`password.change`)
+  if (hasCurrent) {
+    if (!(await checkCurrentPassword(req, res, user, currentPassword as string))) return;
+  } else if (!(await checkFresh(req, res, "password.change"))) {
+    return;
+  }
 
   user.password = await hashPassword(newPassword);
   await em.flush();
 
-  // End the other sessions (a stolen refresh token stops working) and keep this one
-  const auth = req.panel?.getAuthManager?.();
-  if (auth?.hasSessionVersions()) {
-    await auth.revokeSessions(String(user.id));
-    await auth.renewSession(res, req.authUser!);
+  // This session gets a new id; every other session and every token of the user ends
+  // (KratosJs 5: panel.auth(); 4.x's getAuthManager() is gone)
+  const auth = authOf(req);
+  const csrfToken = await auth.rotateSession(req, res);
+  const ended = await endOtherSessions(req);
+  const source = userSourceOf(req, auth);
+  let tokens = 0;
+  for (const token of await auth.tokens.list({ users: source, id: String(user.id) })) {
+    if (await auth.tokens.revoke(token.id)) tokens++;
   }
 
   res.json({
     success: true,
     message: t("profile:change_password.password_updated_successfully"),
+    data: { sessionsEnded: ended.sessions, tokensRevoked: tokens, signedOut: ended.signedOut },
+    ...(csrfToken && !ended.signedOut ? { csrfToken } : {}),
   });
+}
+
+/**
+ * GET /profile/sessions — the user's sessions (every guard of their user source; this one
+ * marked `current`) and personal access tokens. Never a session id, a hash or a secret.
+ */
+export async function listSessions(req: KratosRequest, res: KratosReply): Promise<void> {
+  if (!req.authUser?.id) {
+    fail(res, 401, t("profile:unauthorized"), "unauthorized");
+    return;
+  }
+  const auth = authOf(req);
+  const { rows, current } = await sessionRows(req);
+  const currentRow = current.length === 1 ? current[0] : undefined;
+  const sessions = rows
+    .filter((row) => !row.rotatedAt)
+    .map((row) => ({
+      guard: row.guard,
+      createdAt: row.createdAt,
+      lastSeenAt: row.lastSeenAt,
+      expiresAt: row.expiresAt,
+      ...(row.ip ? { ip: row.ip } : {}),
+      ...(row.userAgent ? { userAgent: row.userAgent } : {}),
+      current: row === currentRow,
+    }))
+    .sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeenAt.getTime() - a.lastSeenAt.getTime());
+  const tokens = (await auth.tokens.list({ users: userSourceOf(req, auth), id: String(req.authUser.id) })).map((token) => ({
+    id: token.id,
+    guard: token.guard,
+    name: token.name,
+    abilities: token.abilities,
+    createdAt: token.createdAt,
+    lastUsedAt: token.lastUsedAt,
+    expiresAt: token.expiresAt,
+  }));
+  res.json({ success: true, data: { sessions, tokens } });
+}
+
+/** POST /profile/sessions/revoke-others — sign out every other session of the user. */
+export async function revokeOtherSessions(req: KratosRequest, res: KratosReply): Promise<void> {
+  if (!req.authUser?.id) {
+    fail(res, 401, t("profile:unauthorized"), "unauthorized");
+    return;
+  }
+  const ended = await endOtherSessions(req);
+  res.json({
+    success: true,
+    message: t("profile:sessions.others_signed_out", { count: ended.sessions }),
+    data: ended,
+  });
+}
+
+/** POST /profile/tokens/:id/revoke — revoke one of the user's own tokens (404 for any other). */
+export async function revokeToken(req: KratosRequest, res: KratosReply): Promise<void> {
+  if (!req.authUser?.id) {
+    fail(res, 401, t("profile:unauthorized"), "unauthorized");
+    return;
+  }
+  const auth = authOf(req);
+  const id = String(req.params?.id ?? "");
+  const revoked = id
+    ? await auth.tokens.revoke(id, { users: userSourceOf(req, auth), id: String(req.authUser.id) })
+    : false;
+  if (!revoked) {
+    fail(res, 404, t("profile:tokens.not_found"), "token_not_found");
+    return;
+  }
+  res.json({ success: true, message: t("profile:tokens.revoked") });
 }
