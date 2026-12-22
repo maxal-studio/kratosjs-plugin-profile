@@ -73,7 +73,9 @@ async function checkCurrentPassword(
   const auth = authOf(req);
   const source = userSourceOf(req, auth);
   const id = String(user.id);
-  const blocked = await auth.factors.blocked("password", source, id);
+  // Reserved before the check (one atomic count, core 5.0): parallel wrong guesses can't
+  // each find the budget open. A wrong answer needs nothing more; a right one clears it.
+  const blocked = await auth.factors.reserve("password", source, id);
   if (blocked !== null) {
     const retryAfter = Math.max(1, Math.ceil(blocked));
     res.header("Retry-After", String(retryAfter));
@@ -82,7 +84,6 @@ async function checkCurrentPassword(
   }
   const hash = typeof user.password === "string" ? user.password : "";
   if (!hash || !(await verifyPassword(password, hash))) {
-    await auth.factors.failed("password", source, id);
     fail(res, 400, t("profile:change_password.current_password_invalid"), "current_password_invalid");
     return false;
   }
@@ -107,42 +108,53 @@ async function checkFresh(req: KratosRequest, res: KratosReply, action: string):
   }
 }
 
-/** The user's session rows of the request's guard; `current` is this request's session. */
-async function sessionRows(req: KratosRequest): Promise<{ rows: StoredSession[]; current: StoredSession[] }> {
+/**
+ * The user's active session rows (every guard of the user source) and the one listed as this
+ * request's. Core never exposes a session's id and has no "is this the request's session" for
+ * a listed row, so the list matches the live (not rotated) row of this guard created at this
+ * session's sign-in; two sign-ins in the same millisecond match both, and neither is marked.
+ * Ending sessions does not use this: core's `revokeOtherSessions(req)` goes by the id.
+ */
+async function sessionRows(req: KratosRequest): Promise<{ rows: StoredSession[]; current: StoredSession | undefined }> {
   const auth = authOf(req);
   const source = userSourceOf(req, auth);
   const rows = (await auth.getStore().sessions.listForUser(source, String(req.authUser!.id))).filter(
     (row) => row.stage === "active",
   );
-  // The session's id is never exposed: this request's row is the live (not rotated) one of
-  // its guard created at its sign-in. Two sign-ins in the same millisecond match both: then
-  // neither counts as this one.
   const createdAt = req.auth?.session?.createdAt?.getTime();
-  const current = rows.filter(
+  const matches = rows.filter(
     (row) => !row.rotatedAt && row.guard === req.auth?.guard && createdAt !== undefined && row.createdAt.getTime() === createdAt,
   );
-  return { rows, current };
+  return { rows, current: matches.length === 1 ? matches[0] : undefined };
 }
 
 /**
- * End the user's other sessions (every guard of the user source) and keep this one. When
- * this one cannot be told apart, every session ends (fail closed): `{ signedOut: true }`.
+ * End the user's other sessions (every guard of the user source) and keep this one, through
+ * core's `revokeOtherSessions(req, { tokens })`: this session is the one whose id the request
+ * presented, never matched by time. Core drops the user's session cache entries (`auth({
+ * cacheMs })`) and emits `session_revoked`.
+ *
+ * `failClosed` (after a password change): a session renewed by another request a moment ago
+ * (an id in its 10 s grace, core's 409 `session_rotated`) can't keep "this one" apart from its
+ * successor, so every session and token of the user ends: `{ signedOut: true }`. Without it
+ * the 409 is the answer (sign out other sessions: the client can try again).
  */
-async function endOtherSessions(req: KratosRequest): Promise<{ sessions: number; signedOut: boolean }> {
+async function endOtherSessions(
+  req: KratosRequest,
+  options: { tokens: boolean; failClosed: boolean },
+): Promise<{ sessions: number; tokens: number; signedOut: boolean }> {
   const auth = authOf(req);
-  const source = userSourceOf(req, auth);
-  const userId = String(req.authUser!.id);
-  const { current } = await sessionRows(req);
-  const keep = current.length === 1 ? current[0].idHash : undefined;
-  const sessions = await auth
-    .getStore()
-    .sessions.deleteForUser(source, userId, keep ? { exceptIdHash: keep } : undefined);
-  // With core's session cache on (`auth({ cacheMs })`) an ended session would still work in
-  // this process until its entry expires: the store was changed behind the cache's back
-  // (core's revokeSessions drops the user's entries; it has no "but this one")
-  auth.clearCache();
-  await auth.events.emit("session_revoked", { userSource: source, userId, sessions, tokens: 0 });
-  return { sessions, signedOut: !keep };
+  try {
+    const ended = await auth.revokeOtherSessions(req, { tokens: options.tokens });
+    return { ...ended, signedOut: false };
+  } catch (error) {
+    if (!options.failClosed || !(error instanceof HttpError) || error.code !== "session_rotated") throw error;
+    const ended = await auth.revokeSessions(
+      { users: userSourceOf(req, auth), id: String(req.authUser!.id) },
+      { tokens: options.tokens },
+    );
+    return { ...ended, signedOut: true };
+  }
 }
 
 /** Largest avatar accepted by POST /profile/avatar (decoded bytes). */
@@ -484,17 +496,12 @@ export async function changePassword(req: KratosRequest, res: KratosReply): Prom
   // (KratosJs 5: panel.auth(); 4.x's getAuthManager() is gone)
   const auth = authOf(req);
   const csrfToken = await auth.rotateSession(req, res);
-  const ended = await endOtherSessions(req);
-  const source = userSourceOf(req, auth);
-  let tokens = 0;
-  for (const token of await auth.tokens.list({ users: source, id: String(user.id) })) {
-    if (await auth.tokens.revoke(token.id)) tokens++;
-  }
+  const ended = await endOtherSessions(req, { tokens: true, failClosed: true });
 
   res.json({
     success: true,
     message: t("profile:change_password.password_updated_successfully"),
-    data: { sessionsEnded: ended.sessions, tokensRevoked: tokens, signedOut: ended.signedOut },
+    data: { sessionsEnded: ended.sessions, tokensRevoked: ended.tokens, signedOut: ended.signedOut },
     ...(csrfToken && !ended.signedOut ? { csrfToken } : {}),
   });
 }
@@ -509,8 +516,7 @@ export async function listSessions(req: KratosRequest, res: KratosReply): Promis
     return;
   }
   const auth = authOf(req);
-  const { rows, current } = await sessionRows(req);
-  const currentRow = current.length === 1 ? current[0] : undefined;
+  const { rows, current: currentRow } = await sessionRows(req);
   const sessions = rows
     .filter((row) => !row.rotatedAt)
     .map((row) => ({
@@ -541,11 +547,20 @@ export async function revokeOtherSessions(req: KratosRequest, res: KratosReply):
     fail(res, 401, t("profile:unauthorized"), "unauthorized");
     return;
   }
-  const ended = await endOtherSessions(req);
+  let ended: { sessions: number; signedOut: boolean };
+  try {
+    ended = await endOtherSessions(req, { tokens: false, failClosed: false });
+  } catch (error) {
+    if (error instanceof HttpError) {
+      sendError(res, error, req, { legacyErrorField: true });
+      return;
+    }
+    throw error;
+  }
   res.json({
     success: true,
     message: t("profile:sessions.others_signed_out", { count: ended.sessions }),
-    data: ended,
+    data: { sessions: ended.sessions, signedOut: ended.signedOut },
   });
 }
 

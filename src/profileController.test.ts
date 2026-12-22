@@ -27,11 +27,11 @@ function fakeAuth() {
 		getPanelGuard: () => 'admin',
 		getGuard: () => ({ users: 'default' }),
 		factors: {
-			blocked: async (m: string, s: string, id: string) => ((counts.get(key(m, s, id)) ?? 0) >= MAX ? 900 : null),
-			failed: vi.fn(async (m: string, s: string, id: string) => {
+			// Core 5.0's reserve: counted before the check, refused past MAX
+			reserve: vi.fn(async (m: string, s: string, id: string) => {
 				const next = (counts.get(key(m, s, id)) ?? 0) + 1;
 				counts.set(key(m, s, id), next);
-				return next >= MAX ? 900 : null;
+				return next > MAX ? 900 : null;
 			}),
 			succeeded: async (m: string, s: string, id: string) => void counts.delete(key(m, s, id)),
 		},
@@ -39,10 +39,13 @@ function fakeAuth() {
 			if (state.stale) throw new HttpError(403, 'Confirm first', { code: 'fresh_auth_required' });
 		}),
 		rotateSession: vi.fn(async () => 'new-csrf'),
-		clearCache: vi.fn(),
-		getStore: () => ({ sessions: { listForUser: async () => [], deleteForUser: vi.fn(async () => 2) } }),
+		revokeOtherSessions: vi.fn(async (_req: unknown, options: { tokens?: boolean } = {}) => ({
+			sessions: 2,
+			tokens: options.tokens ? 2 : 0,
+		})),
+		revokeSessions: vi.fn(async () => ({ sessions: 3, tokens: 2 })),
+		getStore: () => ({ sessions: { listForUser: async () => [] } }),
 		tokens: { list: vi.fn(async () => [{ id: 't1' }, { id: 't2' }]), revoke: vi.fn(async () => true) },
-		events: { emit: vi.fn(async () => undefined) },
 	};
 }
 const findOne = vi.fn();
@@ -235,9 +238,10 @@ describe('changePassword', () => {
 		await changePassword(request({ ...body, currentPassword: 'old-password' }), res);
 		expect(res.statusCode).toBe(200);
 		expect(auth.rotateSession).toHaveBeenCalled();
-		expect(auth.tokens.revoke).toHaveBeenCalledTimes(2);
-		expect(res.body.data).toMatchObject({ tokensRevoked: 2 });
-		expect(auth.events.emit).toHaveBeenCalledWith('session_revoked', expect.objectContaining({ userId: USER_ID }));
+		// Core ends the other sessions by this session's id, and the tokens with them
+		expect(auth.revokeOtherSessions).toHaveBeenCalledWith(expect.anything(), { tokens: true });
+		expect(res.body.data).toEqual({ sessionsEnded: 2, tokensRevoked: 2, signedOut: false });
+		expect(res.body.csrfToken).toBe('new-csrf');
 	});
 
 	it("limits wrong current passwords on core's password factor budget (429), even if the right one comes next", async () => {

@@ -30,6 +30,17 @@ KratosJs 4, stay on `4.x`.
 
 - With core's session cache on (`auth({ cacheMs })`), the sessions a password change or "Sign
   out other sessions" ended kept working on this instance until their cache entry expired.
+- Other sessions end through core's `revokeOtherSessions(req)`, by this session's id: two
+  sessions signed in in the same millisecond are told apart (before, every session ended), and
+  a session whose id another request had just renewed no longer keeps that successor alive (a
+  password change then ends every session, `signedOut: true`). The tokens a password change
+  revokes are reported in one `session_revoked` event (no `token_revoked` per token).
+- The current password is checked after reserving an attempt on core's budget
+  (`factors.reserve()`): with `blocked` then `failed`, parallel wrong guesses could each be
+  checked before the first was counted.
+- The profile page's width, loading height and the avatar's remove link used Tailwind classes
+  the panel's stylesheet does not have (`max-w-3xl`, `min-h-[320px]`, `hover:text-danger`); a
+  test now checks every client class against `@maxal_studio/kratosjs-react/styles.css`.
 
 ## 4.0.0
 

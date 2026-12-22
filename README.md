@@ -73,19 +73,26 @@ them.
 Wrong current passwords (on a password or email change) count on core's per-user `password`
 factor budget, the one sign-in and `POST /auth/confirm` use (`auth({ factorAttempts })`,
 default 10 in 15 minutes): when it is spent, the routes answer `429` with `Retry-After`, even
-for the right password.
+for the right password. Each attempt is counted before the password is checked (core's
+`factors.reserve()`, one atomic count), so of many requests sent at once at most the budget's
+worth are checked.
 
 After a password change, this session gets a new id (core's `rotateSession`), and **every
 other session of the user ends, and every personal access token of the user is revoked**
-(`session_revoked` and `token_revoked` auth events). The answer says how many:
-`data: { sessionsEnded, tokensRevoked, signedOut }`. With core's session cache on
-(`auth({ cacheMs })`) the ended sessions stop at once on this instance (the plugin clears the
-cache) and on other instances within `cacheMs`. When this session cannot be told apart from
-another one of the user (same guard, signed in in the same millisecond), every session ends,
-this one too, and the answer has `signedOut: true` (the profile page reloads, to the sign-in);
-"Sign out other sessions" does the same and answers `{ sessions, signedOut: true }`.
+(core's `revokeOtherSessions(req, { tokens: true })`: this session is the one whose id the
+request presented, never matched by time; one `session_revoked` auth event with the counts).
+The answer says how many: `data: { sessionsEnded, tokensRevoked, signedOut }` (`sessionsEnded`
+counts this session's own id from before the change too). With core's session cache on
+(`auth({ cacheMs })`) the ended sessions stop at once on this instance (core drops the user's
+cache entries) and on other instances within `cacheMs`. If another request renewed this
+session's id a moment before (core's `409 session_rotated`), this one can't be told apart from
+its successor: every session and token of the user ends, this one too, and the answer has
+`signedOut: true` (the profile page reloads, to the sign-in). **Sign out other sessions**
+(`POST /profile/sessions/revoke-others`) ends the other sessions the same way, keeps the
+tokens, and answers `{ sessions, signedOut: false }` (or that `409`: try again).
 
-The **Security** tab lists the user's sessions (device, IP, last activity; this one marked) and
+The **Security** tab lists the user's sessions (device, IP, last activity; this one marked, by
+its sign-in time: two sign-ins in the same millisecond mark neither) and
 tokens, with **Sign out other sessions** and **Revoke** per token; and, when the panel offers
 OAuth sign-in, the linked accounts with Connect and Disconnect (core's `/auth/identities`
 routes, which need a recent confirmation).

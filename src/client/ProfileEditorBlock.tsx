@@ -225,7 +225,7 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 
 	if (loading || !profileForm) {
 		return (
-			<div className="flex items-center justify-center min-h-[320px]">
+			<div className="flex items-center justify-center" style={{ minHeight: 320 }}>
 				<Spinner size="lg" />
 			</div>
 		);
@@ -237,7 +237,8 @@ export default function ProfileEditorBlock({ apiBaseUrl }: CustomBlockComponentP
 	];
 
 	return (
-		<div className="mx-auto max-w-3xl space-y-6">
+		// The panel's stylesheet is built from core's code only (no max-w-3xl there): the width is inline
+		<div className="mx-auto space-y-6" style={{ maxWidth: '48rem' }}>
 			{error && <ErrorAlert message={error} onDismiss={() => setError(null)} />}
 
 			{/* Tab navigation */}

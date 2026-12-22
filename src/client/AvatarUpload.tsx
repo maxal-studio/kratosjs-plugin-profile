@@ -141,7 +141,7 @@ export function AvatarUpload({ value, previewUrl, onChange, apiBaseUrl, disabled
 							type="button"
 							disabled={disabled || uploading}
 							onClick={handleRemove}
-							className="inline-flex items-center gap-1 text-sm font-medium text-fg-secondary hover:text-danger disabled:opacity-60">
+							className="inline-flex items-center gap-1 text-sm font-medium text-fg-secondary hover:text-fg disabled:opacity-60">
 							<Trash2 className="h-3.5 w-3.5" />
 							{t('profile:form.update_profile.upload.profile_photo.remove')}
 						</button>

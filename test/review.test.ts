@@ -4,7 +4,8 @@ import { startPanel, type TestPanel } from './panel';
 /**
  * Review of the 5.0 session handling: with core's session cache on (`auth({ cacheMs })`),
  * ended sessions must stop at once in this process; when this session cannot be told apart
- * from another (same guard, same sign-in millisecond), every session ends and the answer says so.
+ * from another by time (same guard, same sign-in millisecond), core's revokeOtherSessions still
+ * tells it apart by its id: only the other one ends. The sessions list still marks by time.
  */
 const change = (current: string, next: string) => ({ currentPassword: current, newPassword: next, confirmPassword: next });
 
@@ -43,7 +44,7 @@ describe('with the session cache on (cacheMs)', () => {
 	});
 });
 
-describe('when this session cannot be told apart', () => {
+describe('two sessions signed in in the same millisecond', () => {
 	let app: TestPanel;
 	beforeAll(async () => {
 		app = await startPanel();
@@ -64,25 +65,28 @@ describe('when this session cannot be told apart', () => {
 		return { id, mine, other };
 	}
 
-	it('"sign out other sessions" ends every session and says so (signedOut)', async () => {
+	it('"sign out other sessions" ends only the other one (told apart by id)', async () => {
 		const { mine, other } = await twins('twin@example.com', 'twin-password-1');
 		const res = await mine.post<any>('/profile/sessions/revoke-others', {});
 		expect(res.status).toBe(200);
-		expect(res.body.data).toEqual({ sessions: 2, signedOut: true });
+		expect(res.body.data).toEqual({ sessions: 1, signedOut: false });
 		expect((await other.get('/profile')).status).toBe(401);
-		expect((await mine.get('/profile')).status).toBe(401);
+		expect((await mine.get('/profile')).status).toBe(200);
 	});
 
-	it('a password change ends every session, answers signedOut and no CSRF token', async () => {
+	it('a password change ends only the other one and keeps this one (new CSRF token)', async () => {
 		const { mine, other } = await twins('twin2@example.com', 'twin2-password-1');
 		const res = await mine.post<any>('/profile/change-password', change('twin2-password-1', 'twin2-password-2'));
 		expect(res.status).toBe(200);
-		expect(res.body.data.signedOut).toBe(true);
-		expect(res.body.csrfToken).toBeUndefined();
+		// The other one, and this session's own id from before the rotation (core ends it too)
+		expect(res.body.data).toMatchObject({ sessionsEnded: 2, signedOut: false });
+		expect(typeof res.body.csrfToken).toBe('string');
 		expect((await other.get('/profile')).status).toBe(401);
-		expect((await mine.get('/profile')).status).toBe(401);
+		expect((await mine.get('/profile')).status).toBe(200);
 	});
 
+	// Core has no public "is this the request's session" for a listed row: the list still
+	// marks by sign-in time, and two sign-ins in one millisecond mark neither
 	it('the sessions list marks no session as this one', async () => {
 		const { mine } = await twins('twin3@example.com', 'twin3-password-1');
 		const res = await mine.get<any>('/profile/sessions');
