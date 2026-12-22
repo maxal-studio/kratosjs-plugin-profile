@@ -26,6 +26,11 @@ KratosJs 4, stay on `4.x`.
   and the Security tab's sessions, tokens and linked accounts (core's `/auth/identities`).
 - `hasPassword` in `GET /profile`.
 
+### Fixed
+
+- With core's session cache on (`auth({ cacheMs })`), the sessions a password change or "Sign
+  out other sessions" ended kept working on this instance until their cache entry expired.
+
 ## 4.0.0
 
 For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x`.

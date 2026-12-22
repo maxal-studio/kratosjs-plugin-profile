@@ -39,6 +39,7 @@ function fakeAuth() {
 			if (state.stale) throw new HttpError(403, 'Confirm first', { code: 'fresh_auth_required' });
 		}),
 		rotateSession: vi.fn(async () => 'new-csrf'),
+		clearCache: vi.fn(),
 		getStore: () => ({ sessions: { listForUser: async () => [], deleteForUser: vi.fn(async () => 2) } }),
 		tokens: { list: vi.fn(async () => [{ id: 't1' }, { id: 't2' }]), revoke: vi.fn(async () => true) },
 		events: { emit: vi.fn(async () => undefined) },

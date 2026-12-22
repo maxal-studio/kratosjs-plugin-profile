@@ -137,6 +137,10 @@ async function endOtherSessions(req: KratosRequest): Promise<{ sessions: number;
   const sessions = await auth
     .getStore()
     .sessions.deleteForUser(source, userId, keep ? { exceptIdHash: keep } : undefined);
+  // With core's session cache on (`auth({ cacheMs })`) an ended session would still work in
+  // this process until its entry expires: the store was changed behind the cache's back
+  // (core's revokeSessions drops the user's entries; it has no "but this one")
+  auth.clearCache();
   await auth.events.emit("session_revoked", { userSource: source, userId, sessions, tokens: 0 });
   return { sessions, signedOut: !keep };
 }

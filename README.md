@@ -78,8 +78,12 @@ for the right password.
 After a password change, this session gets a new id (core's `rotateSession`), and **every
 other session of the user ends, and every personal access token of the user is revoked**
 (`session_revoked` and `token_revoked` auth events). The answer says how many:
-`data: { sessionsEnded, tokensRevoked, signedOut }`. Sessions of a cached guard
-(`sessionGuard({ cacheMs })`) on other instances end within `cacheMs`.
+`data: { sessionsEnded, tokensRevoked, signedOut }`. With core's session cache on
+(`auth({ cacheMs })`) the ended sessions stop at once on this instance (the plugin clears the
+cache) and on other instances within `cacheMs`. When this session cannot be told apart from
+another one of the user (same guard, signed in in the same millisecond), every session ends,
+this one too, and the answer has `signedOut: true` (the profile page reloads, to the sign-in);
+"Sign out other sessions" does the same and answers `{ sessions, signedOut: true }`.
 
 The **Security** tab lists the user's sessions (device, IP, last activity; this one marked) and
 tokens, with **Sign out other sessions** and **Revoke** per token; and, when the panel offers
