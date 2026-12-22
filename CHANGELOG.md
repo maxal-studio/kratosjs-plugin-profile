@@ -33,7 +33,9 @@ KratosJs 4, stay on `4.x`.
 - Other sessions end through core's `revokeOtherSessions(req)`, by this session's id: two
   sessions signed in in the same millisecond are told apart (before, every session ended), and
   a session whose id another request had just renewed no longer keeps that successor alive (a
-  password change then ends every session, `signedOut: true`). The tokens a password change
+  password change then ends every session, `signedOut: true`; also when `rotateSession`
+  could not give this session a new id because another request renewed it first, which before
+  ended the successor, left the old id alive in its grace and answered `signedOut: false`). The tokens a password change
   revokes are reported in one `session_revoked` event (no `token_revoked` per token).
 - The current password is checked after reserving an attempt on core's budget
   (`factors.reserve()`): with `blocked` then `failed`, parallel wrong guesses could each be

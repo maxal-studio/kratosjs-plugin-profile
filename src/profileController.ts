@@ -149,12 +149,21 @@ async function endOtherSessions(
     return { ...ended, signedOut: false };
   } catch (error) {
     if (!options.failClosed || !(error instanceof HttpError) || error.code !== "session_rotated") throw error;
-    const ended = await auth.revokeSessions(
-      { users: userSourceOf(req, auth), id: String(req.authUser!.id) },
-      { tokens: options.tokens },
-    );
-    return { ...ended, signedOut: true };
+    return endEverySession(req, { tokens: options.tokens });
   }
+}
+
+/** End every session of the user (this one too) and, with `tokens`, every token: `{ signedOut: true }`. */
+async function endEverySession(
+  req: KratosRequest,
+  options: { tokens: boolean },
+): Promise<{ sessions: number; tokens: number; signedOut: boolean }> {
+  const auth = authOf(req);
+  const ended = await auth.revokeSessions(
+    { users: userSourceOf(req, auth), id: String(req.authUser!.id) },
+    { tokens: options.tokens },
+  );
+  return { ...ended, signedOut: true };
 }
 
 /** Largest avatar accepted by POST /profile/avatar (decoded bytes). */
@@ -496,7 +505,14 @@ export async function changePassword(req: KratosRequest, res: KratosReply): Prom
   // (KratosJs 5: panel.auth(); 4.x's getAuthManager() is gone)
   const auth = authOf(req);
   const csrfToken = await auth.rotateSession(req, res);
-  const ended = await endOtherSessions(req, { tokens: true, failClosed: true });
+  // null: this session did not get a new id (another request renewed it first, or the request
+  // has no session). Its handle is then the old id, and keeping that one would end the
+  // successor and leave the old id alive in its grace: fail closed, every session and token
+  // ends (`signedOut: true`)
+  const ended =
+    csrfToken === null
+      ? await endEverySession(req, { tokens: true })
+      : await endOtherSessions(req, { tokens: true, failClosed: true });
 
   res.json({
     success: true,

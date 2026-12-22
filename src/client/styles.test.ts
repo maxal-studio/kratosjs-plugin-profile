@@ -18,8 +18,17 @@ describe('client styles', () => {
 	for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.tsx') && !f.endsWith('.test.tsx'))) {
 		it(`${file} uses only classes the panel stylesheet has`, () => {
 			const source = fs.readFileSync(path.join(dir, file), 'utf8');
-			const classes = [...source.matchAll(/className=(?:"([^"]+)"|\{'([^']+)'|\? '([^']+)' : '([^']+)')/g)]
-				.flatMap((m) => m.slice(1).filter(Boolean).join(' ').split(/\s+/))
+			const literals = [
+				...[...source.matchAll(/className=(?:"([^"]+)"|\{'([^']+)'|\? '([^']+)' : '([^']+)')/g)].flatMap((m) =>
+					m.slice(1).filter(Boolean),
+				),
+				// Every string inside className={cn(...)} (base classes, `cond && '...'`, ternaries)
+				...[...source.matchAll(/className=\{cn\(([\s\S]*?)\)\}/g)].flatMap((m) =>
+					[...m[1].matchAll(/'([^']*)'/g)].map((l) => l[1]),
+				),
+			];
+			const classes = literals
+				.flatMap((l) => l.split(/\s+/))
 				.filter((c) => c && !c.startsWith('k-'));
 			const missing = [...new Set(classes)].filter((c) => !sheet.includes(`.${escape(c)}`));
 			expect(missing).toEqual([]);

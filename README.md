@@ -85,9 +85,10 @@ The answer says how many: `data: { sessionsEnded, tokensRevoked, signedOut }` (`
 counts this session's own id from before the change too). With core's session cache on
 (`auth({ cacheMs })`) the ended sessions stop at once on this instance (core drops the user's
 cache entries) and on other instances within `cacheMs`. If another request renewed this
-session's id a moment before (core's `409 session_rotated`), this one can't be told apart from
-its successor: every session and token of the user ends, this one too, and the answer has
-`signedOut: true` (the profile page reloads, to the sign-in). **Sign out other sessions**
+session's id a moment before (core's `409 session_rotated`, or `rotateSession` could not give it
+a new id), this one can't be told apart from its successor: every session and token of the user
+ends, this one too, and the answer has `signedOut: true` (the profile page reloads, to the
+sign-in). The new password is saved either way: sign in with it. **Sign out other sessions**
 (`POST /profile/sessions/revoke-others`) ends the other sessions the same way, keeps the
 tokens, and answers `{ sessions, signedOut: false }` (or that `409`: try again).
 
